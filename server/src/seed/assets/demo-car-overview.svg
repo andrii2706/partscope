@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" font-family="Arial, sans-serif">
+  <rect width="1000" height="540" fill="#ffffff"/>
+  <text x="20" y="30" font-size="16" font-weight="bold" fill="#1d1d1f">Авто збоку: кузов, світло, скло, вихлоп, паливо (вид зліва, перед — ліворуч)</text>
+  <text x="20" y="530" font-size="12" fill="#aeaeb2">ЗАГАЛЬНА СХЕМА PartScope (не схема виробника) — розташування приблизне; пунктиром — деталі всередині</text>
+
+  <!-- кузов -->
+  <path d="M70 300 Q66 250 110 236 L330 206 Q370 150 430 124 L640 118 Q700 130 750 190 L870 204 Q905 210 912 250 L915 300 Q915 318 896 320 L800 322 A62 62 0 0 0 680 322 L292 322 A62 62 0 0 0 172 322 L92 322 Q72 320 70 300 Z" fill="#e5e5ea" stroke="#636366" stroke-width="4"/>
+  <!-- скло -->
+  <path d="M342 204 L432 134 L520 132 L520 202 Z" fill="#bae6fd" stroke="#636366" stroke-width="3"/>
+  <path d="M532 202 V132 L636 128 Q680 140 716 188 Z" fill="#bae6fd" stroke="#636366" stroke-width="3"/>
+  <!-- лінії дверей, капота, переднього крила -->
+  <path d="M526 132 V318 M716 190 V318 M330 206 V318" stroke="#aeaeb2" stroke-width="3" fill="none"/>
+  <path d="M110 236 L330 206" stroke="#636366" stroke-width="4"/>
+  <path d="M120 238 Q150 300 172 318" stroke="#aeaeb2" stroke-width="2" fill="none" stroke-dasharray="6 4"/>
+  <!-- ручки дверей -->
+  <rect x="470" y="226" width="34" height="9" rx="4" fill="#636366"/>
+  <rect x="650" y="226" width="34" height="9" rx="4" fill="#636366"/>
+  <!-- дзеркало -->
+  <path d="M396 210 l-34 -6 q-8 -2 -8 8 v16 q0 8 8 8 l34 -4 z" fill="#636366"/>
+  <rect x="358" y="208" width="18" height="18" rx="3" fill="#bae6fd"/>
+  <!-- склоочисник -->
+  <path d="M345 202 L398 158" stroke="#1d1d1f" stroke-width="4" stroke-linecap="round"/>
+  <!-- фара, решітка, бампери, ліхтар -->
+  <path d="M112 240 L170 232 L166 254 L108 258 Z" fill="#fef3c7" stroke="#636366" stroke-width="3"/>
+  <rect x="72" y="258" width="38" height="26" rx="5" fill="#48484a"/>
+  <path d="M70 286 H160 V304 H72 Z" fill="#aeaeb2"/>
+  <path d="M870 210 L905 216 L908 246 L872 240 Z" fill="#dc2626" stroke="#636366" stroke-width="3"/>
+  <path d="M860 280 H914 V300 H858 Z" fill="#aeaeb2"/>
+  <g fill="#1d1d1f"><circle cx="880" cy="290" r="4"/><circle cx="900" cy="290" r="4"/></g>
+
+  <!-- колеса -->
+  <g>
+    <circle cx="232" cy="322" r="56" fill="#2c2c2e"/><circle cx="232" cy="322" r="28" fill="#aeaeb2"/>
+    <circle cx="740" cy="322" r="56" fill="#2c2c2e"/><circle cx="740" cy="322" r="28" fill="#aeaeb2"/>
+  </g>
+
+  <!-- всередині (пунктир): акумулятор, двигун, фільтр салону, мотор склоочисника, склопідйомник, бак і насос -->
+  <g fill="none" stroke="#636366" stroke-width="2" stroke-dasharray="6 4">
+    <rect x="186" y="246" width="110" height="60" rx="6"/>
+    <rect x="292" y="222" width="34" height="22" rx="4"/>
+    <rect x="330" y="232" width="40" height="22" rx="4"/>
+    <path d="M560 145 V255 M582 145 V255 M560 200 H582"/>
+    <rect x="600" y="262" width="96" height="40" rx="10"/>
+  </g>
+  <text x="225" y="294" font-size="12" fill="#8e8e93" text-anchor="middle">двигун</text>
+  <rect x="236" y="250" width="28" height="17" rx="3" fill="#1d1d1f"/>
+  <rect x="240" y="246" width="5" height="4" fill="#dc2626"/><rect x="255" y="246" width="5" height="4" fill="#1d1d1f"/>
+  <circle cx="648" cy="282" r="9" fill="#636366" opacity="0.5"/>
+
+  <!-- днище: паливна магістраль, фільтр, вихлоп, трос ручника -->
+  <path d="M640 302 V338 H300" fill="none" stroke="#8e8e93" stroke-width="3"/>
+  <rect x="520" y="331" width="30" height="14" rx="4" fill="#636366"/>
+  <path d="M250 352 H940" stroke="#8e8e93" stroke-width="10" stroke-linecap="round"/>
+  <rect x="330" y="341" width="56" height="22" rx="8" fill="#aeaeb2" stroke="#636366" stroke-width="2"/>
+  <rect x="400" y="341" width="56" height="22" rx="8" fill="#8e8e93" stroke="#636366" stroke-width="2"/>
+  <rect x="820" y="338" width="90" height="28" rx="12" fill="#636366"/>
+  <path d="M560 316 L690 326" stroke="#1d1d1f" stroke-width="3" stroke-dasharray="2 3"/>
+</svg>

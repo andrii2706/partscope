@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" font-family="Arial, sans-serif">
+  <rect width="800" height="500" fill="#ffffff"/>
+  <text x="20" y="30" font-size="16" font-weight="bold" fill="#1d1d1f">Передня підвіска, ліва сторона — вид спереду</text>
+  <text x="20" y="490" font-size="12" fill="#aeaeb2">ЗАГАЛЬНА СХЕМА PartScope (не схема виробника) — для перевірки переглядача</text>
+  <!-- шина й диск -->
+  <rect x="610" y="110" width="110" height="320" rx="34" fill="#48484a"/>
+  <rect x="628" y="140" width="74" height="260" rx="20" fill="#aeaeb2"/>
+  <!-- гальмівний диск і супорт -->
+  <rect x="588" y="185" width="14" height="170" rx="4" fill="#8e8e93"/>
+  <path d="M575 175h40v40h-40z" fill="#c2410c" opacity="0.85"/>
+  <!-- маточина й підшипник -->
+  <circle cx="610" cy="270" r="28" fill="#e5e5ea" stroke="#636366" stroke-width="4"/>
+  <circle cx="610" cy="270" r="12" fill="#636366"/>
+  <!-- поворотний кулак -->
+  <path d="M540 170 L580 160 L590 240 L585 360 L545 365 L555 270 Z" fill="#aeaeb2" stroke="#636366" stroke-width="3"/>
+  <!-- амортизатор і пружина -->
+  <path d="M520 330 L445 95" stroke="#636366" stroke-width="18" stroke-linecap="round"/>
+  <path d="M500 270 L460 145" stroke="#8e8e93" stroke-width="26" stroke-linecap="round"/>
+  <g fill="none" stroke="#0f766e" stroke-width="5">
+    <path d="M455 120c30 -8 40 6 10 14M462 140c30 -8 40 6 10 14M469 160c30 -8 40 6 10 14M476 180c30 -8 40 6 10 14M483 200c30 -8 40 6 10 14M490 220c30 -8 40 6 10 14"/>
+  </g>
+  <!-- пильник амортизатора -->
+  <path d="M452 98 l14 -4 l6 40 l-14 4 z" fill="#1d1d1f" opacity="0.85"/>
+  <!-- опора амортизатора -->
+  <ellipse cx="440" cy="78" rx="46" ry="14" fill="#636366"/>
+  <!-- нижній важіль -->
+  <path d="M215 360 L548 352" stroke="#48484a" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="215" cy="360" r="15" fill="#1d1d1f"/>
+  <circle cx="215" cy="360" r="7" fill="#aeaeb2"/>
+  <circle cx="548" cy="352" r="11" fill="#1d1d1f"/>
+  <!-- піввісь, ШРКШ і пильовики -->
+  <path d="M150 270 L560 270" stroke="#636366" stroke-width="12"/>
+  <path d="M500 250 l25 -6 l20 10 v32 l-20 10 l-25 -6 z" fill="#1d1d1f"/>
+  <path d="M150 250 l35 0 l12 10 v20 l-12 10 l-35 0 z" fill="#48484a"/>
+  <!-- насос ГПК і шланг до рейки -->
+  <rect x="30" y="72" width="78" height="46" rx="10" fill="#aeaeb2" stroke="#636366" stroke-width="3"/>
+  <circle cx="96" cy="95" r="15" fill="#e5e5ea" stroke="#1d1d1f" stroke-width="3"/>
+  <path d="M55 118 Q50 160 55 205" fill="none" stroke="#1d1d1f" stroke-width="5"/>
+  <!-- рульова рейка і пильник -->
+  <rect x="18" y="203" width="74" height="26" rx="8" fill="#636366"/>
+  <path d="M92 207 l5 -4 l5 4 l5 -4 l5 4 v18 l-5 4 l-5 -4 l-5 4 l-5 -4 z" fill="#1d1d1f"/>
+  <!-- рульова тяга й наконечник -->
+  <path d="M110 215 L520 222" stroke="#8e8e93" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="530" cy="222" r="12" fill="#1d1d1f"/>
+  <!-- стабілізатор, стійка, втулка -->
+  <path d="M90 430 L410 430" stroke="#0f766e" stroke-width="12" stroke-linecap="round"/>
+  <rect x="200" y="417" width="36" height="26" rx="6" fill="#1d1d1f"/>
+  <path d="M410 430 L470 352" stroke="#0f766e" stroke-width="7"/>
+  <circle cx="410" cy="430" r="7" fill="#1d1d1f"/>
+  <circle cx="470" cy="352" r="7" fill="#1d1d1f"/>
+</svg>

@@ -1,0 +1,17 @@
+# Локальна база для розробки: docker compose up -d
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: partscope
+      POSTGRES_PASSWORD: partscope
+      POSTGRES_DB: partscope
+    ports:
+      # 5433, щоб не конфліктувати з іншим Postgres на стандартному 5432
+      - '5433:5432'
+    volumes:
+      - partscope-db:/var/lib/postgresql/data
+
+volumes:
+  partscope-db:

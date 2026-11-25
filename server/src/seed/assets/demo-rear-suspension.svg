@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" font-family="Arial, sans-serif">
+  <rect width="800" height="500" fill="#ffffff"/>
+  <text x="20" y="30" font-size="16" font-weight="bold" fill="#1d1d1f">Задня підвіска (багаторичажна), ліва сторона — вид ззаду</text>
+  <text x="20" y="490" font-size="12" fill="#aeaeb2">ЗАГАЛЬНА СХЕМА PartScope (не схема виробника) — на багатьох авто ззаду балка, розташування приблизне</text>
+
+  <!-- кузов / підрамник -->
+  <path d="M60 80 H560" stroke="#aeaeb2" stroke-width="10" stroke-linecap="round"/>
+  <path d="M90 92 l-10 -12 M130 92 l-10 -12 M170 92 l-10 -12 M210 92 l-10 -12 M250 92 l-10 -12 M290 92 l-10 -12 M330 92 l-10 -12 M370 92 l-10 -12 M410 92 l-10 -12 M450 92 l-10 -12 M490 92 l-10 -12" stroke="#d1d1d6" stroke-width="2"/>
+
+  <!-- колесо -->
+  <rect x="612" y="120" width="108" height="310" rx="32" fill="#48484a"/>
+  <rect x="630" y="150" width="72" height="250" rx="20" fill="#aeaeb2"/>
+
+  <!-- кулак (цапфа), маточина й підшипник, диск, супорт -->
+  <path d="M548 180 L590 172 L598 360 L552 366 Z" fill="#aeaeb2" stroke="#636366" stroke-width="3"/>
+  <rect x="592" y="190" width="12" height="160" rx="4" fill="#8e8e93"/>
+  <circle cx="612" cy="272" r="24" fill="#e5e5ea" stroke="#636366" stroke-width="4"/>
+  <circle cx="612" cy="272" r="10" fill="#636366"/>
+  <path d="M574 186 h36 v34 h-36 z" fill="#c2410c" opacity="0.85"/>
+  <rect x="568" y="296" width="14" height="22" rx="4" fill="#1d1d1f"/>
+
+  <!-- амортизатор з опорою -->
+  <ellipse cx="470" cy="98" rx="34" ry="11" fill="#636366"/>
+  <path d="M470 104 L528 330" stroke="#636366" stroke-width="16" stroke-linecap="round"/>
+  <path d="M478 140 L512 270" stroke="#8e8e93" stroke-width="24" stroke-linecap="round"/>
+
+  <!-- пружина окремо від амортизатора -->
+  <rect x="368" y="198" width="54" height="10" rx="3" fill="#1d1d1f"/>
+  <g fill="none" stroke="#0f766e" stroke-width="6">
+    <path d="M372 214 c30 -8 46 6 46 10 M372 236 c30 -8 46 6 46 10 M372 258 c30 -8 46 6 46 10 M372 280 c30 -8 46 6 46 10 M372 302 c30 -8 46 6 46 10"/>
+  </g>
+  <path d="M395 80 V198" stroke="#aeaeb2" stroke-width="6"/>
+
+  <!-- верхній важіль із сайлентблоком -->
+  <path d="M250 182 L552 196" stroke="#48484a" stroke-width="12" stroke-linecap="round"/>
+  <circle cx="250" cy="182" r="14" fill="#1d1d1f"/><circle cx="250" cy="182" r="6" fill="#aeaeb2"/>
+  <path d="M250 168 V88" stroke="#aeaeb2" stroke-width="6"/>
+
+  <!-- нижній важіль (на ньому пружина) -->
+  <path d="M220 340 L556 350" stroke="#48484a" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="220" cy="340" r="15" fill="#1d1d1f"/><circle cx="220" cy="340" r="7" fill="#aeaeb2"/>
+  <rect x="362" y="320" width="66" height="14" rx="4" fill="#636366"/>
+
+  <!-- стабілізатор, стійка, втулка -->
+  <path d="M80 420 L380 420" stroke="#0f766e" stroke-width="12" stroke-linecap="round"/>
+  <rect x="190" y="407" width="36" height="26" rx="6" fill="#1d1d1f"/>
+  <path d="M380 420 L460 346" stroke="#0f766e" stroke-width="7"/>
+  <circle cx="380" cy="420" r="7" fill="#1d1d1f"/><circle cx="460" cy="346" r="7" fill="#1d1d1f"/>
+
+  <!-- трос ручного гальма -->
+  <path d="M70 280 Q300 290 420 260 T580 230" fill="none" stroke="#1d1d1f" stroke-width="3" stroke-dasharray="7 4"/>
+</svg>

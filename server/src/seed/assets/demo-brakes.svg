@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 430" font-family="Arial, sans-serif">
+  <rect width="800" height="430" fill="#ffffff"/>
+  <text x="20" y="30" font-size="16" font-weight="bold" fill="#1d1d1f">Гальма й маточина — переднє колесо (у розібраному вигляді)</text>
+  <text x="20" y="420" font-size="12" fill="#aeaeb2">ЗАГАЛЬНА СХЕМА PartScope (не схема виробника) — розташування приблизне</text>
+
+  <!-- вісь розбирання -->
+  <path d="M60 220 H720" stroke="#d1d1d6" stroke-width="2" stroke-dasharray="8 6"/>
+
+  <!-- підшипник маточини -->
+  <circle cx="150" cy="220" r="58" fill="#e5e5ea" stroke="#636366" stroke-width="5"/>
+  <circle cx="150" cy="220" r="40" fill="none" stroke="#aeaeb2" stroke-width="8" stroke-dasharray="6 4"/>
+  <circle cx="150" cy="220" r="22" fill="#8e8e93"/>
+
+  <!-- датчик ABS з дротом -->
+  <rect x="140" y="128" width="20" height="34" rx="5" fill="#1d1d1f"/>
+  <path d="M150 128 Q150 90 100 80" fill="none" stroke="#1d1d1f" stroke-width="4"/>
+
+  <!-- маточина з фланцем і шпильками -->
+  <rect x="215" y="150" width="26" height="140" rx="6" fill="#8e8e93"/>
+  <rect x="241" y="196" width="26" height="48" rx="6" fill="#636366"/>
+  <g fill="#1d1d1f">
+    <rect x="241" y="160" width="22" height="8" rx="2"/>
+    <rect x="241" y="272" width="22" height="8" rx="2"/>
+  </g>
+
+  <!-- гальмівний диск -->
+  <ellipse cx="340" cy="220" rx="42" ry="140" fill="#aeaeb2" stroke="#636366" stroke-width="4"/>
+  <ellipse cx="340" cy="220" rx="20" ry="64" fill="#d1d1d6" stroke="#636366" stroke-width="3"/>
+
+  <!-- колодки з датчиком зносу -->
+  <rect x="428" y="150" width="20" height="140" rx="5" fill="#636366"/>
+  <rect x="448" y="158" width="10" height="124" rx="3" fill="#2c2c2e"/>
+  <rect x="488" y="158" width="10" height="124" rx="3" fill="#2c2c2e"/>
+  <rect x="498" y="150" width="20" height="140" rx="5" fill="#636366"/>
+  <path d="M438 150 V95 H470" fill="none" stroke="#1d1d1f" stroke-width="3"/>
+  <rect x="468" y="86" width="18" height="16" rx="3" fill="#1d1d1f"/>
+
+  <!-- супорт зі скобою -->
+  <path d="M560 125 H650 Q670 125 670 145 V300 Q670 320 650 320 H560 Z" fill="#c2410c"/>
+  <rect x="578" y="145" width="60" height="155" rx="10" fill="#9a3412"/>
+  <rect x="660" y="132" width="14" height="14" rx="3" fill="#1d1d1f"/>
+
+  <!-- гальмівний шланг -->
+  <path d="M620 125 Q620 70 690 62 H760" fill="none" stroke="#1d1d1f" stroke-width="7" stroke-linecap="round"/>
+  <rect x="604" y="112" width="32" height="16" rx="4" fill="#48484a"/>
+</svg>

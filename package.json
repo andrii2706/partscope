@@ -1,0 +1,18 @@
+{
+  "name": "partscope",
+  "private": true,
+  "description": "PartScope — пошук автозапчастин за народними назвами, технічними назвами та номерами",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "db:up": "docker compose up -d db",
+    "db:setup": "npm --prefix server run db:setup",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "test": "npm --prefix server test",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "start": "npm --prefix server start",
+    "db:migrate": "npm --prefix server run db:migrate",
+    "db:seed": "npm --prefix server run db:seed --",
+    "db:clear-demo": "npm --prefix server run db:clear-demo"
+  }
+}

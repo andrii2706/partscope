@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 480" font-family="Arial, sans-serif">
+  <rect width="900" height="480" fill="#ffffff"/>
+  <text x="20" y="30" font-size="16" font-weight="bold" fill="#1d1d1f">Охолодження й кондиціонер — вид збоку (перед авто ліворуч)</text>
+  <text x="20" y="470" font-size="12" fill="#aeaeb2">ЗАГАЛЬНА СХЕМА PartScope (не схема виробника) — розташування приблизне</text>
+
+  <!-- бампер / решітка -->
+  <path d="M40 150 Q30 260 42 380 H78 V150 Z" fill="#d1d1d6" stroke="#8e8e93" stroke-width="3"/>
+
+  <!-- конденсер кондиціонера -->
+  <rect x="104" y="150" width="16" height="190" rx="3" fill="#636366"/>
+  <path d="M104 160 H120 M104 175 H120 M104 190 H120 M104 205 H120 M104 220 H120 M104 235 H120 M104 250 H120 M104 265 H120 M104 280 H120 M104 295 H120 M104 310 H120 M104 325 H120" stroke="#aeaeb2" stroke-width="2"/>
+
+  <!-- радіатор -->
+  <rect x="136" y="138" width="38" height="214" rx="4" fill="#aeaeb2" stroke="#636366" stroke-width="3"/>
+  <path d="M136 150 H174 M136 166 H174 M136 182 H174 M136 198 H174 M136 214 H174 M136 230 H174 M136 246 H174 M136 262 H174 M136 278 H174 M136 294 H174 M136 310 H174 M136 326 H174 M136 342 H174" stroke="#8e8e93" stroke-width="2"/>
+
+  <!-- вентилятор у кожусі -->
+  <path d="M180 150 H204 V340 H180" fill="none" stroke="#48484a" stroke-width="4"/>
+  <ellipse cx="200" cy="245" rx="12" ry="80" fill="#636366"/>
+  <rect x="204" y="232" width="26" height="26" rx="5" fill="#1d1d1f"/>
+
+  <!-- інтеркулер знизу і патрубки -->
+  <rect x="96" y="360" width="44" height="46" rx="5" fill="#d1d1d6" stroke="#636366" stroke-width="3"/>
+  <path d="M140 392 Q250 420 360 372" fill="none" stroke="#0f766e" stroke-width="14" stroke-linecap="round"/>
+
+  <!-- двигун: термостат, помпа -->
+  <rect x="360" y="160" width="290" height="220" rx="10" fill="#8e8e93"/>
+  <text x="505" y="275" font-size="14" fill="#f2f2f5" text-anchor="middle">двигун</text>
+  <rect x="336" y="190" width="28" height="26" rx="5" fill="#d1d1d6" stroke="#48484a" stroke-width="2"/>
+  <circle cx="352" cy="320" r="18" fill="#e5e5ea" stroke="#1d1d1f" stroke-width="4"/>
+
+  <!-- патрубки радіатора -->
+  <path d="M168 142 Q240 100 336 200" fill="none" stroke="#1d1d1f" stroke-width="12" stroke-linecap="round"/>
+  <path d="M168 348 Q250 360 336 322" fill="none" stroke="#1d1d1f" stroke-width="12" stroke-linecap="round"/>
+
+  <!-- розширювальний бачок -->
+  <rect x="250" y="56" width="92" height="50" rx="10" fill="#fef3c7" stroke="#a16207" stroke-width="3"/>
+  <rect x="284" y="46" width="24" height="12" rx="3" fill="#1d1d1f"/>
+  <path d="M296 106 V150 Q296 160 340 175" fill="none" stroke="#636366" stroke-width="5"/>
+
+  <!-- компресор кондиціонера і магістралі -->
+  <rect x="440" y="392" width="84" height="44" rx="12" fill="#aeaeb2" stroke="#636366" stroke-width="3"/>
+  <path d="M440 414 Q280 452 116 340" fill="none" stroke="#636366" stroke-width="5" stroke-dasharray="1 0"/>
+</svg>
