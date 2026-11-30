@@ -1,4 +1,5 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import type { ProdRange } from './production.js';
 import type { Db } from '../db/client.js';
 import {
   articleCrosses,
@@ -30,7 +31,36 @@ const articleColumns = {
   axle: articles.axle,
   isOem: articles.isOem,
   isDemo: articles.isDemo,
+  attrs: articles.attrs,
 };
+
+export interface FitRange {
+  prodFrom: number | null;
+  prodTo: number | null;
+}
+
+export interface FitInfo extends FitRange {
+  note: string | null;
+}
+
+/** Застосовність до модифікацій з урахуванням дати випуску */
+function fitmentWhere(modificationIds: number[], production?: ProdRange | null): SQL {
+  const mods = sql`fi.modification_id in (${sql.join(
+    modificationIds.map((id) => sql`${id}`),
+    sql`, `,
+  )})`;
+  if (!production) return mods;
+  return sql`${mods} and (fi.prod_from is null or fi.prod_from <= ${production.to}) and (fi.prod_to is null or fi.prod_to >= ${production.from})`;
+}
+
+/** Умова на параметр варіанта: точне значення, «будь-яке, крім», або «збіг чи не вказано» */
+export interface AttrCondition {
+  key: string;
+  value?: string;
+  notValue?: string;
+  /** Також деталі, у яких параметр не вказано (дані постачальника неповні) */
+  orMissing?: boolean;
+}
 
 export interface ArticleFilter {
   partTypeIds: number[];
@@ -39,6 +69,10 @@ export interface ArticleFilter {
   side?: Side;
   axle?: Axle;
   brand?: string;
+  /** Параметри варіанта (ремонтний розмір, шліци, ABS…) */
+  attrs?: AttrCondition[];
+  /** Можлива дата випуску авто (РРРРММ): відсікає деталі, змінені до/після */
+  production?: ProdRange | null;
   /** Чиї ціни враховувати при сортуванні (постачальники СТО або каталогу) */
   supplierIds: number[];
   limit: number;
@@ -64,10 +98,15 @@ export interface SearchRepository {
   findByNumbers(numbers: string[]): Promise<ArticleRow[]>;
   findByNumberFuzzy(number: string, limit: number): Promise<ArticleRow[]>;
   findByPartTypes(filter: ArticleFilter): Promise<ArticleRow[]>;
+  /** Які значення параметрів варіантів є серед деталей за фільтром: ключ → значення → кількість */
+  variantStats(filter: ArticleFilter): Promise<Map<string, Map<string, number>>>;
   /** Запасний пошук за назвою товару з прайсу: усі слова мають бути в назві */
   findByName(terms: string[], supplierIds: number[], limit: number): Promise<ArticleRow[]>;
   analogsOf(articleIds: number[]): Promise<Map<number, ArticleRow[]>>;
-  fittingSet(articleIds: number[], modificationIds: number[]): Promise<Set<number>>;
+  /** Які з деталей підходять до модифікацій (з урахуванням дати випуску) і з якими обмеженнями */
+  fittingSet(articleIds: number[], modificationIds: number[], production?: ProdRange | null): Promise<Map<number, FitInfo>>;
+  /** Обмеження за датою випуску серед деталей, що підходять: для питання «Коли випущено авто?» */
+  productionStats(filter: ArticleFilter): Promise<FitRange[]>;
   offerSummaries(articleIds: number[], supplierIds: number[]): Promise<Map<number, OfferSummary>>;
   logSearch(entry: SearchLogEntry): Promise<void>;
 }
@@ -153,21 +192,56 @@ export class DrizzleSearchRepository implements SearchRepository {
       .limit(limit);
   }
 
-  async findByPartTypes(f: ArticleFilter): Promise<ArticleRow[]> {
-    if (f.partTypeIds.length === 0) return [];
+  private conditions(f: ArticleFilter): SQL[] {
     const conds: SQL[] = [inArray(articles.partTypeId, f.partTypeIds)];
+    for (const c of f.attrs ?? []) {
+      const v = sql`${articles.attrs} ->> ${c.key}`;
+      const cond = c.value !== undefined ? sql`${v} = ${c.value}` : c.notValue !== undefined ? sql`${v} <> ${c.notValue}` : sql`${v} is not null`;
+      conds.push(c.orMissing ? sql`(${cond} or ${v} is null)` : cond);
+    }
     // Деталь без сторони (напр. комплект колодок) підходить для будь-якої сторони
     if (f.side) conds.push(sql`(${articles.side} is null or ${articles.side} = ${f.side})`);
     if (f.axle) conds.push(sql`(${articles.axle} is null or ${articles.axle} = ${f.axle})`);
     if (f.brand) conds.push(sql`lower(${articles.brand}) = lower(${f.brand})`);
     if (f.modificationIds && f.modificationIds.length > 0) {
-      conds.push(
-        sql`exists (select 1 from fitments fi where fi.article_id = "articles"."id" and fi.modification_id in (${sql.join(
-          f.modificationIds.map((id) => sql`${id}`),
-          sql`, `,
-        )}))`,
-      );
+      conds.push(sql`exists (select 1 from fitments fi where fi.article_id = "articles"."id" and ${fitmentWhere(f.modificationIds, f.production)})`);
     }
+    return conds;
+  }
+
+  async productionStats(f: ArticleFilter): Promise<FitRange[]> {
+    if (f.partTypeIds.length === 0 || !f.modificationIds?.length) return [];
+    const rows = await this.db.execute(
+      sql`select distinct fi.prod_from as "prodFrom", fi.prod_to as "prodTo" from fitments fi
+          where fi.article_id in (select ${articles.id} from ${articles} where ${and(...this.conditions(f))})
+            and ${fitmentWhere(f.modificationIds, f.production)}`,
+    );
+    return (rows.rows as Array<{ prodFrom: number | null; prodTo: number | null }>).map((r) => ({
+      prodFrom: r.prodFrom === null ? null : Number(r.prodFrom),
+      prodTo: r.prodTo === null ? null : Number(r.prodTo),
+    }));
+  }
+
+  async variantStats(f: ArticleFilter): Promise<Map<string, Map<string, number>>> {
+    const out = new Map<string, Map<string, number>>();
+    if (f.partTypeIds.length === 0) return out;
+    const rows = await this.db
+      .select({ key: sql<string>`kv.key`, value: sql<string>`kv.value`, n: sql<number>`count(*)::int` })
+      .from(articles)
+      .innerJoin(sql`lateral jsonb_each_text(${articles.attrs}) as kv`, sql`true`)
+      .where(and(...this.conditions(f)))
+      .groupBy(sql`kv.key`, sql`kv.value`);
+    for (const r of rows) {
+      const m = out.get(r.key) ?? new Map<string, number>();
+      m.set(r.value, Number(r.n));
+      out.set(r.key, m);
+    }
+    return out;
+  }
+
+  async findByPartTypes(f: ArticleFilter): Promise<ArticleRow[]> {
+    if (f.partTypeIds.length === 0) return [];
+    const conds = this.conditions(f);
     // Спершу те, що є в наявності й дешевше — так працює прилавок
     // Явні імена таблиць: Drizzle не кваліфікує колонки в запитах без JOIN,
     // і «id» у підзапиті інакше означав би offers.id
@@ -226,13 +300,36 @@ export class DrizzleSearchRepository implements SearchRepository {
     return map;
   }
 
-  async fittingSet(articleIds: number[], modificationIds: number[]): Promise<Set<number>> {
-    if (articleIds.length === 0 || modificationIds.length === 0) return new Set();
+  async fittingSet(articleIds: number[], modificationIds: number[], production?: ProdRange | null): Promise<Map<number, FitInfo>> {
+    const out = new Map<number, FitInfo>();
+    if (articleIds.length === 0 || modificationIds.length === 0) return out;
     const rows = await this.db
-      .selectDistinct({ id: fitments.articleId })
+      .select({ id: fitments.articleId, prodFrom: fitments.prodFrom, prodTo: fitments.prodTo, note: fitments.note })
       .from(fitments)
-      .where(and(inArray(fitments.articleId, articleIds), inArray(fitments.modificationId, modificationIds)));
-    return new Set(rows.map((r) => r.id));
+      .where(
+        and(
+          inArray(fitments.articleId, articleIds),
+          inArray(fitments.modificationId, modificationIds),
+          production
+            ? sql`(${fitments.prodFrom} is null or ${fitments.prodFrom} <= ${production.to}) and (${fitments.prodTo} is null or ${fitments.prodTo} >= ${production.from})`
+            : undefined,
+        ),
+      );
+    for (const r of rows) {
+      const prev = out.get(r.id);
+      // Кілька модифікацій — беремо найширше обмеження
+      out.set(
+        r.id,
+        prev
+          ? {
+              prodFrom: prev.prodFrom === null || r.prodFrom === null ? null : Math.min(prev.prodFrom, r.prodFrom),
+              prodTo: prev.prodTo === null || r.prodTo === null ? null : Math.max(prev.prodTo, r.prodTo),
+              note: prev.note ?? r.note,
+            }
+          : { prodFrom: r.prodFrom, prodTo: r.prodTo, note: r.note },
+      );
+    }
+    return out;
   }
 
   async offerSummaries(articleIds: number[], supplierIds: number[]): Promise<Map<number, OfferSummary>> {

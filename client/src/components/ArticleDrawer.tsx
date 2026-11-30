@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { api, ApiError } from '../api';
 import { useAuth } from '../lib/auth';
 import { useCart } from '../lib/cart';
-import { deliveryLabel, formatPrice, partTitle, positionLabel, years } from '../lib/format';
+import { deliveryLabel, formatPrice, partTitle, positionLabel, prodRangeLabel, years } from '../lib/format';
 import { useToast } from '../lib/toast';
 import { useVehicle } from '../lib/vehicle';
 import type { ArticleDetail, DiagramView, TecDocVehicle } from '../types';
@@ -93,7 +93,11 @@ function TecDocVehicles({ list }: { list: TecDocVehicle[] }) {
               {v.description && <span className="text-muted"> · {v.description}</span>}
               {v.kw && <span className="text-muted"> · {Math.round(v.kw * 1.36)} к.с.</span>}
             </span>
-            <span className="shrink-0 text-muted">{v.yearFrom ? years(v.yearFrom, v.yearTo) : ''}</span>
+            <span className="shrink-0 text-right text-muted">
+              {v.yearFrom ? years(v.yearFrom, v.yearTo) : ''}
+              {prodRangeLabel(v.prodFrom, v.prodTo) && <span className="block text-xs text-warn">випуск {prodRangeLabel(v.prodFrom, v.prodTo)}</span>}
+              {v.note && <span className="block text-xs">{v.note}</span>}
+            </span>
           </li>
         ))}
       </ul>
@@ -191,6 +195,16 @@ export function ArticleDrawer({ id, onClose, onOpen }: { id: number | null; onCl
               {data.isOem && <Badge tone="info">Оригінал</Badge>}
             </div>
             {pos && <p className="text-sm text-muted">{pos}</p>}
+            {data.variants?.length > 0 && (
+              <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                {data.variants.map((v) => (
+                  <div key={v.key} className="contents">
+                    <dt className="text-muted">{v.label}</dt>
+                    <dd>{v.valueText}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
             {fitsCurrent === true && (
               <p className="flex items-center gap-1.5 text-sm text-ok">
                 <CheckIcon className="size-4 shrink-0" /> Підходить до {vehicle!.label}
@@ -305,7 +319,15 @@ export function ArticleDrawer({ id, onClose, onOpen }: { id: number | null; onCl
                       </span>
                     )}
                   </span>
-                  <span className="shrink-0 text-muted">{years(f.yearFrom, f.yearTo)}</span>
+                  <span className="shrink-0 text-right text-muted">
+                    {years(f.yearFrom, f.yearTo)}
+                    {prodRangeLabel(f.prodFrom, f.prodTo) && (
+                      <span className="block text-xs text-warn" title={f.note ?? 'Конструкцію змінювали протягом випуску'}>
+                        випуск {prodRangeLabel(f.prodFrom, f.prodTo)}
+                      </span>
+                    )}
+                    {f.note && !prodRangeLabel(f.prodFrom, f.prodTo) && <span className="block text-xs">{f.note}</span>}
+                  </span>
                 </li>
               ))}
             </ul>

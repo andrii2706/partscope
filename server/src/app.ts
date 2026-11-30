@@ -1,3 +1,5 @@
+import type { SupplierApiService } from './suppliers/api/service.js';
+import { billingRoutes } from './http/billingRoutes.js';
 import cors from 'cors';
 import express, { type Express } from 'express';
 import { loadSession } from './auth/session.js';
@@ -16,6 +18,9 @@ import type { Notifier } from './notify/notifier.js';
 import { errorHandler } from './http/util.js';
 import type { PhotoReader } from './llm/claude.js';
 import type { SearchService } from './search/searchService.js';
+import type { TelegramApi } from './notify/channels.js';
+import { opsRoutes } from './http/opsRoutes.js';
+import { onVercel } from './runtime.js';
 import type { TecDocService } from './tecdoc/enrich.js';
 
 export interface AppDeps {
@@ -28,12 +33,17 @@ export interface AppDeps {
   notifier: Notifier;
   /** null — TecDoc не підключено (немає ключа) */
   tecdoc?: TecDocService | null;
+  /** Ціни з API постачальників на вимогу */
+  supplierApi?: SupplierApiService | null;
+  /** Telegram-бот (для вебхука) */
+  telegramApi?: TelegramApi | null;
 }
 
 export function createApp(deps: AppDeps): Express {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 'loopback');
+  // IP клієнта для лімітів: локально за власним проксі, на Vercel — з заголовків платформи
+  app.set('trust proxy', onVercel ? true : 'loopback');
   app.use(cors({ origin: deps.corsOrigins, credentials: true }));
   app.use(express.json({ limit: '1mb' }));
 
@@ -54,12 +64,14 @@ export function createApp(deps: AppDeps): Express {
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, llm: deps.search.llmEnabled, photo: deps.photoReader !== null });
   });
+  app.use('/api', opsRoutes(deps.db, deps.search, deps.notifier, deps.telegramApi ?? null));
   app.use('/api/auth', authRoutes(deps.db));
   app.use('/api/station/notify', notifyRoutes(deps.db, deps.notifier));
   app.use('/api/station', stationRoutes(deps.db, deps.notifier));
   app.use('/api/public', publicRoutes(deps.db, deps.notifier));
-  app.use('/api', searchRoutes(deps.db, deps.search, deps.photoReader));
-  app.use('/api', catalogRoutes(deps.db, { vinRemote: deps.vinRemote, tecdoc: deps.tecdoc ?? null }));
+  app.use('/api/billing', billingRoutes(deps.db));
+  app.use('/api', searchRoutes(deps.db, deps.search, deps.photoReader, deps.supplierApi ?? null));
+  app.use('/api', catalogRoutes(deps.db, { vinRemote: deps.vinRemote, tecdoc: deps.tecdoc ?? null, supplierApi: deps.supplierApi ?? null }));
   app.use('/api', diagramPublicRoutes(deps.db));
   app.use('/api/admin', adminRoutes(deps.db, deps.search, deps.adminToken, deps.tecdoc ?? null));
   app.use('/api/admin', requireAdmin(deps.adminToken), diagramAdminRoutes(deps.db));

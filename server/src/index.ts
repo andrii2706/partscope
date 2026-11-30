@@ -2,82 +2,22 @@ import express from 'express';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TecDocClient } from './tecdoc/client.js';
-import { TecDocService } from './tecdoc/enrich.js';
-import { createApp } from './app.js';
-import { startFeedScheduler } from './suppliers/feed.js';
-import { ensureOtherPartType, setCatalogBuilder } from './suppliers/catalogBuilder.js';
-import { createChannels } from './notify/channels.js';
-import { Notifier } from './notify/notifier.js';
-import { startTelegramPolling } from './notify/telegramBot.js';
-import { config, describeDatabase, explainDbError } from './config.js';
+import { createServer, SetupError, type Server } from './bootstrap.js';
+import { config, explainDbError } from './config.js';
 import { db, pool } from './db/client.js';
-import { ClaudeService } from './llm/claude.js';
-import { DrizzleSearchRepository } from './search/repository.js';
-import { SearchService } from './search/searchService.js';
+import { startTelegramPolling } from './notify/telegramBot.js';
+import { startFeedScheduler } from './suppliers/feed.js';
 
-const claude = config.anthropicApiKey ? new ClaudeService(config.anthropicApiKey, config.claudeModel) : null;
-const search = new SearchService(new DrizzleSearchRepository(db), claude);
-console.log(`База: ${describeDatabase()} (адреса з: ${config.databaseUrlSource})`);
+let server: Server;
 try {
-  await search.reload();
+  server = await createServer();
 } catch (err) {
-  const hint = explainDbError(err);
+  const hint = err instanceof SetupError ? err.message : explainDbError(err);
   console.error(hint ? `\n✖ ${hint}\n` : err);
   if (!hint) console.error('Можливо, не застосовано міграції: npm run db:setup');
   process.exit(1);
 }
-
-// Каталог із прайсів: нові деталі з рядків прайсу, тип визначає словник пошуку
-const otherTypeId = await ensureOtherPartType(db);
-await search.reload();
-let reloadTimer: NodeJS.Timeout | null = null;
-setCatalogBuilder({
-  otherTypeId,
-  classify: (name) => {
-    const c = search.classifyName(name);
-    return c ? { ...c, recognized: true } : { partTypeId: otherTypeId, side: null, axle: null, recognized: false };
-  },
-  // Нові бренди мають одразу розпізнаватися в пошуку; кілька прайсів підряд — одне перезавантаження
-  onCreated: () => {
-    if (reloadTimer) clearTimeout(reloadTimer);
-    reloadTimer = setTimeout(() => void search.reload().catch((e) => console.error('reload:', e)), 2000);
-  },
-});
-
-if (!config.adminToken || config.adminToken === 'change-me') {
-  console.warn('⚠ ADMIN_TOKEN не задано або стандартний — змініть його в .env');
-}
-
-const channels = createChannels(config);
-const notifier = new Notifier(db, channels, config.publicUrl);
-await notifier.init();
-console.log(`Сповіщення: Telegram — ${channels.telegram.provider === 'mock' ? 'мок' : 'бот'}, SMS — ${channels.sms.provider === 'mock' ? 'мок' : 'TurboSMS'}`);
-
-let tecdoc: TecDocService | null = null;
-if (config.tecdoc.apiKey && config.tecdoc.providerId) {
-  try {
-    tecdoc = new TecDocService(db, new TecDocClient(config.tecdoc), {
-      onCatalogChanged: () => void search.reload().catch((e) => console.error('reload:', e)),
-    });
-    console.log(`TecDoc: підключено (провайдер ${config.tecdoc.providerId}, країна ${config.tecdoc.country})`);
-  } catch (e) {
-    console.warn('⚠ TecDoc не підключено:', e instanceof Error ? e.message : e);
-  }
-} else {
-  console.log('TecDoc: не підключено (немає TECDOC_API_KEY / TECDOC_PROVIDER_ID)');
-}
-
-const app = createApp({
-  db,
-  search,
-  photoReader: claude,
-  corsOrigins: config.corsOrigins,
-  adminToken: config.adminToken,
-  vinRemote: config.vinDecoder === 'nhtsa',
-  notifier,
-  tecdoc,
-});
+const { app, notifier, channels } = server;
 
 // Продакшен (npm start → node dist/index.js): віддаємо зібраний фронтенд з того самого сервера.
 // У розробці (npm run dev → tsx) client/dist НЕ віддаємо: там могла лишитися стара збірка,
@@ -112,15 +52,17 @@ if (diagramCount === 0) console.warn('⚠ У базі немає жодної с
 if (articleCount === 0) console.warn('ℹ Каталог порожній: підключіть прайс постачальника (Кабінет СТО чи Адміністрування → Постачальники)');
 
 if (process.env.FEED_SYNC !== 'off') startFeedScheduler(db);
-const stopBot = channels.telegramApi && notifier.botUsername ? startTelegramPolling(db, channels.telegramApi, notifier) : null;
+// Вебхук (TELEGRAM_WEBHOOK_SECRET, як на Vercel) і polling одночасно не працюють — Telegram дозволяє щось одне
+const stopBot =
+  channels.telegramApi && notifier.botUsername && !config.telegramWebhookSecret ? startTelegramPolling(db, channels.telegramApi, notifier) : null;
 
-const server = app.listen(config.port, () => {
-  console.log(`PartScope API: http://localhost:${config.port} (Claude: ${claude ? 'увімкнено' : 'вимкнено'})`);
+const listener = app.listen(config.port, () => {
+  console.log(`PartScope API: http://localhost:${config.port} (Claude: ${server.llm ? 'увімкнено' : 'вимкнено'})`);
 });
 
 const shutdown = () => {
   stopBot?.();
-  server.close(() => void pool.end().then(() => process.exit(0)));
+  listener.close(() => void pool.end().then(() => process.exit(0)));
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

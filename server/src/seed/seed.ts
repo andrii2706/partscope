@@ -11,7 +11,7 @@
 import { copyFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ne, sql } from 'drizzle-orm';
+import { notInArray, sql } from 'drizzle-orm';
 import { config, describeDatabase, explainDbError } from '../config.js';
 import { db, pool } from '../db/client.js';
 import {
@@ -34,19 +34,22 @@ import {
   vehicleMakes,
   vehicleModels,
   vehicleModifications,
+  searchWallets,
+  searchCharges,
+  payments,
 } from '../db/schema.js';
 import { DEFAULT_WORK_HOURS, stationToday } from '../booking/slots.js';
 import { hashPassword } from '../lib/crypto.js';
 import { addDays, zonedToUtc } from '../lib/time.js';
 import { planNewBooking } from '../notify/format.js';
 import { DEMO_DIAGRAMS } from './demoDiagrams.js';
-import { DEMO_EMAIL, DEMO_PASSWORD } from './demoConstants.js';
+import { DEMO_DRIVER_EMAIL, DEMO_EMAIL, DEMO_PASSWORD, DEMO_SHOP_EMAIL } from './demoConstants.js';
 import { STORE_PRESETS } from '../suppliers/stores.js';
 import { normalizeNumber, normalizeText } from '../search/normalize.js';
-import { generateArticles, rng, SUPPLIERS, type GroupDef } from './articles.js';
+import { changeMonth, generateArticles, rng, SUPPLIERS, type GroupDef } from './articles.js';
 import { mergedAliases } from './aliasesExtra.js';
 import { CATEGORIES, type AliasKind } from './partTypes.js';
-import { MAKES } from './vehicles.js';
+import { ENGINES, MAKES, type OemSpec } from './vehicles.js';
 
 const keepAdminAliases = process.argv.includes('--keep');
 const force = process.argv.includes('--force');
@@ -70,10 +73,10 @@ async function main() {
   const [{ realUsers } = { realUsers: 0 }] = await db
     .select({ realUsers: sql<number>`count(*)::int` })
     .from(users)
-    .where(ne(users.email, DEMO_EMAIL));
+    .where(notInArray(users.email, [DEMO_EMAIL, DEMO_SHOP_EMAIL, DEMO_DRIVER_EMAIL]));
   if (realUsers > 0 && !force) {
     throw new Error(
-      `У базі вже є ${realUsers} користувач(ів) СТО — seed стер би їхні кабінети, авто й записи. ` +
+      `У базі вже є ${realUsers} справжніх користувач(ів) — seed стер би їхні кабінети, авто, записи й оплати. ` +
         'Якщо це справді треба: npm run db:seed -- --force',
     );
   }
@@ -89,7 +92,7 @@ async function main() {
 
   await db.execute(sql`truncate ${searchLogs}, ${offers}, ${fitments}, ${articleCrosses}, ${articles},
     ${partAliases}, ${partTypes}, ${categories}, ${vehicleModifications}, ${vehicleModels}, ${vehicleMakes},
-    ${suppliers}, ${stations}, ${users}, ${cars}, ${bookings}, ${diagrams}, ${diagramHotspots}, ${notifications} restart identity cascade`);
+    ${suppliers}, ${stations}, ${users}, ${cars}, ${bookings}, ${diagrams}, ${diagramHotspots}, ${notifications}, ${searchWallets}, ${searchCharges}, ${payments} restart identity cascade`);
 
   // ---------- Каталог і словник ----------
   const typeIdBySlug = new Map<string, number>();
@@ -134,13 +137,15 @@ async function main() {
   console.log(`Типів деталей: ${typeIdBySlug.size}, синонімів: ${aliasCount}`);
 
   // ---------- Авто ----------
-  const platformMods = new Map<string, { style: 'vag' | 'bmw'; ids: number[] }>();
-  const engineMods = new Map<string, { style: 'vag' | 'bmw'; ids: number[]; fuel: 'petrol' | 'diesel' }>();
+  // Спільна платформа чи мотор (DV6 у Peugeot, Ford і Mini; K9K у Renault і Nissan) — одна група деталей
+  const platformMods = new Map<string, { oem: OemSpec; ids: number[]; electric: boolean }>();
+  const engineMods = new Map<string, { oem: OemSpec; ids: number[]; fuel: 'petrol' | 'diesel' }>();
   let modCount = 0;
   const modelIdByKey = new Map<string, number>();
   const modIdByKey = new Map<string, number>();
+  const modYears = new Map<number, { from: number; to: number | null }>();
   for (const mk of MAKES) {
-    const [make] = await db.insert(vehicleMakes).values({ name: mk.name, aliases: mk.aliases, wmi: mk.wmi }).returning();
+    const [make] = await db.insert(vehicleMakes).values({ name: mk.name, country: mk.country, aliases: mk.aliases, wmi: mk.wmi }).returning();
     for (const md of mk.models) {
       const [model] = await db
         .insert(vehicleModels)
@@ -170,20 +175,31 @@ async function main() {
           })
           .returning();
         modCount++;
+        modYears.set(mod!.id, { from: m.from, to: m.to ?? null });
         modIdByKey.set(`${mk.name}|${md.generation}|${m.name}`, mod!.id);
-        const p = platformMods.get(md.platform) ?? { style: mk.oemStyle, ids: [] };
+        const oem = md.oem ?? mk.oem;
+        const p = platformMods.get(md.platform) ?? { oem, ids: [], electric: true };
         p.ids.push(mod!.id);
+        p.electric &&= m.fuel === 'electric';
         platformMods.set(md.platform, p);
-        const e = engineMods.get(m.engine) ?? { style: mk.oemStyle, ids: [], fuel: m.fuel };
-        e.ids.push(mod!.id);
-        engineMods.set(m.engine, e);
+        // У електромобіля немає двигунних деталей (свічок, ГРМ, фільтрів масла); гібрид — бензиновий мотор
+        if (m.fuel !== 'electric') {
+          const e = engineMods.get(m.engine) ?? { oem, ids: [], fuel: m.fuel === 'diesel' ? 'diesel' : 'petrol' };
+          e.ids.push(mod!.id);
+          engineMods.set(m.engine, e);
+        }
       }
     }
   }
   console.log(`Марок: ${MAKES.length}, модифікацій: ${modCount}`);
 
   // ---------- Демо-артикули ----------
-  const platformGroups: GroupDef[] = [...platformMods].map(([key, v]) => ({ key, style: v.style, modIds: v.ids, fuel: 'mixed' }));
+  const platformGroups: GroupDef[] = [...platformMods].map(([key, v]) => ({
+    key,
+    oem: v.oem,
+    modIds: v.ids,
+    fuel: v.electric ? 'electric' : 'mixed',
+  }));
   // Інтернет-магазини (Exist.ua, DOK.ua): цін немає, лише кнопка «Знайти на …» у картці деталі.
   // Свої персональні ціни СТО підключає прайсом через кабінет (шаблон «Exist.ua» / «DOK.ua»).
   for (const p of STORE_PRESETS) {
@@ -199,7 +215,7 @@ async function main() {
   }
 
   if (withDemo) {
-    const engineGroups: GroupDef[] = [...engineMods].map(([key, v]) => ({ key, style: v.style, modIds: v.ids, fuel: v.fuel }));
+    const engineGroups: GroupDef[] = [...engineMods].map(([key, v]) => ({ key, oem: v.oem, modIds: v.ids, fuel: v.fuel, engine: ENGINES[key] }));
     const generated = generateArticles(CATEGORIES, platformGroups, engineGroups);
 
     const seen = new Set<string>();
@@ -222,6 +238,7 @@ async function main() {
           axle: a.axle,
           isOem: a.isOem,
           isDemo: true,
+          attrs: a.attrs,
         });
       }
     }
@@ -241,7 +258,25 @@ async function main() {
       const ids = g.articles.map((a) => idByKey.get(a.key)).filter((x): x is number => x !== undefined);
       for (const a of ids) {
         for (const b of ids) if (a !== b) crossRows.push({ articleId: a, analogId: b });
-        for (const m of g.modIds) fitRows.push({ articleId: a, modificationId: m });
+        for (const m of g.modIds) {
+          if (!g.change) {
+            fitRows.push({ articleId: a, modificationId: m });
+            continue;
+          }
+          // Зміна конструкції посеред випуску: стара деталь — до місяця зміни, нова — з нього
+          const y = modYears.get(m);
+          const slug = g.articles[0]!.partTypeSlug;
+          const at = y ? changeMonth(m, slug, y.from, y.to) : null;
+          if (at === null) {
+            if (g.change === 'late') fitRows.push({ articleId: a, modificationId: m });
+            continue;
+          }
+          fitRows.push(
+            g.change === 'early'
+              ? { articleId: a, modificationId: m, prodTo: at % 100 === 1 ? (Math.floor(at / 100) - 1) * 100 + 12 : at - 1 }
+              : { articleId: a, modificationId: m, prodFrom: at },
+          );
+        }
       }
     }
     await chunked(crossRows, 5000, (c) => db.insert(articleCrosses).values(c).onConflictDoNothing());
@@ -319,8 +354,28 @@ async function seedDemoStation(modIdByKey: Map<string, number>) {
       notify: { newBookingTelegram: true, newBookingSms: false, smsPhone: null, clientSms: true },
       telegramChatId: 'mock-demo',
       telegramChatTitle: 'Тестовий чат (мок)',
+      // Демо-кабінет з оплаченою підпискою на рік — пошук без обмежень
+      subscriptionUntil: new Date(Date.now() + 365 * 86400_000),
     })
     .returning();
+  // Демо-магазин автозапчастин (без записів на ремонт), підписка в пробному періоді
+  const [shop] = await db
+    .insert(stations)
+    .values({
+      kind: 'shop',
+      name: 'Демо-магазин «Деталь на Городоцькій»',
+      slug: 'demo-shop',
+      city: 'Львів',
+      workHours: DEFAULT_WORK_HOURS,
+      onlineBooking: false,
+      trialUntil: new Date(Date.now() + 14 * 86400_000),
+    })
+    .returning();
+  await db.insert(users).values([
+    { stationId: shop!.id, email: DEMO_SHOP_EMAIL, name: 'Демо Продавець', passwordHash: await hashPassword(DEMO_PASSWORD), role: 'owner' },
+    // Особистий кабінет водія: 3 безкоштовні пошуки, далі пакети
+    { stationId: null, email: DEMO_DRIVER_EMAIL, name: 'Демо Водій', passwordHash: await hashPassword(DEMO_PASSWORD), role: 'owner' },
+  ]);
   await db.insert(users).values({
     stationId: station!.id,
     email: DEMO_EMAIL,

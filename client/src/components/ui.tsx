@@ -118,6 +118,7 @@ export function Modal({
   children,
   side = false,
   wide = false,
+  sheet = false,
   footer,
 }: {
   open: boolean;
@@ -126,6 +127,8 @@ export function Modal({
   children: ReactNode;
   side?: boolean;
   wide?: boolean;
+  /** Нижня шторка на всю ширину (телефон) */
+  sheet?: boolean;
   footer?: ReactNode;
 }) {
   useEffect(() => {
@@ -145,9 +148,11 @@ export function Modal({
       <div className="absolute inset-0 bg-black/30 animate-[fade_.15s_ease-out]" onClick={onClose} />
       <div
         className={
-          side
-            ? 'relative ml-auto flex h-full w-full max-w-xl flex-col bg-white shadow-xl animate-[slide_.2s_ease-out]'
-            : `relative m-auto flex max-h-[92vh] w-[calc(100%-2rem)] flex-col rounded-xl bg-white shadow-xl animate-[pop_.15s_ease-out] ${wide ? 'max-w-3xl' : 'max-w-lg'}`
+          sheet
+            ? 'relative mt-auto flex max-h-[88vh] w-full flex-col rounded-t-2xl bg-white shadow-xl animate-[sheet_.2s_ease-out]'
+            : side
+              ? 'relative ml-auto flex h-full w-full max-w-xl flex-col bg-white shadow-xl animate-[slide_.2s_ease-out]'
+              : `relative m-auto flex max-h-[92vh] w-[calc(100%-2rem)] flex-col rounded-xl bg-white shadow-xl animate-[pop_.15s_ease-out] ${wide ? 'max-w-3xl' : 'max-w-lg'}`
         }
       >
         <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
@@ -159,7 +164,11 @@ export function Modal({
           </IconButton>
         </div>
         <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-5">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
+        {footer && (
+          <div className={`flex gap-2 border-t border-line px-5 py-3 ${sheet ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]' : 'justify-end'}`}>
+            {footer}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -67,7 +67,10 @@ export class SynonymIndex {
    * @param foldedTokens токени запиту після foldText і без слів-позицій (ще не стемлені)
    */
   match(foldedTokens: string[], limit = 5): Candidate[] {
-    const q = foldedTokens.filter((t) => !isStopword(t)).map(stem).filter(Boolean);
+    const q = foldedTokens
+      .filter((t) => !isStopword(t))
+      .map(stem)
+      .filter(Boolean);
     if (q.length === 0) return [];
     const qJoined = q.join('');
     const qGrams = trigrams(qJoined);

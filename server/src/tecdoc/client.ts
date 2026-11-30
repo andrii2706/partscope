@@ -30,6 +30,13 @@ export interface TecDocArticle {
   oemNumbers: TecDocOemNumber[];
   /** Ідентифікатори легкових авто (linkageTargetId / kType) */
   linkageTargetIds: number[];
+  /**
+   * Обмеження прив'язки до авто: «з 06.2015», «до шасі № …» (критерії прив'язки).
+   * Ключ — linkageTargetId; є лише для прив'язок, де TecDoc вказав обмеження.
+   */
+  linkageLimits: Map<number, LinkageLimit>;
+  /** Критерії артикула: «Діаметр [мм]: 288», «Кількість зубців ABS: 48» */
+  criteria: Array<{ name: string; value: string }>;
 }
 
 export interface TecDocVehicle {
@@ -42,7 +49,53 @@ export interface TecDocVehicle {
   kw: number | null;
 }
 
+export interface LinkageLimit {
+  prodFrom: number | null;
+  prodTo: number | null;
+  note: string | null;
+}
+
 export class TecDocError extends Error {}
+
+/** «201506», «06/2015», «2015-06», «06.2015», «2015» → 201506 / 201501 */
+export function yearMonthOf(v: unknown, end = false): number | null {
+  const s = str(v);
+  if (!s) return null;
+  let m = /^(\d{4})[-./]?(\d{2})$/.exec(s);
+  if (m) return check(Number(m[1]), Number(m[2]));
+  m = /^(\d{1,2})[./](\d{4})$/.exec(s);
+  if (m) return check(Number(m[2]), Number(m[1]));
+  m = /^(\d{4})$/.exec(s);
+  if (m) return check(Number(m[1]), end ? 12 : 1);
+  return null;
+  function check(y: number, mo: number) {
+    return y >= 1950 && y <= 2100 && mo >= 1 && mo <= 12 ? y * 100 + mo : null;
+  }
+}
+
+const FROM_DATE =
+  /(від|з|from|ab|since).*(рік|року|рок|year|baujahr|дат|date|випуск|production|construction)|year of construction from|baujahr ab|production from|from year/i;
+const TO_DATE =
+  /(до|по|to|bis|until).*(рік|року|рок|year|baujahr|дат|date|випуск|production|construction)|year of construction to|baujahr bis|production to|to year/i;
+
+/** Критерії прив'язки → обмеження за датою випуску та примітка (номер шасі, VIN, комплектація) */
+export function parseLinkageLimit(criteria: unknown): LinkageLimit | null {
+  let prodFrom: number | null = null;
+  let prodTo: number | null = null;
+  const notes: string[] = [];
+  for (const c of arr(criteria)) {
+    const r = obj(c);
+    const name = str(r?.criteriaDescription, r?.criteriaAbbrDescription) ?? '';
+    const raw = r?.rawValue ?? r?.formattedValue;
+    const shown = str(r?.formattedValue, r?.rawValue);
+    if (!name || !shown) continue;
+    if (TO_DATE.test(name) && yearMonthOf(raw, true)) prodTo = yearMonthOf(raw, true);
+    else if (FROM_DATE.test(name) && yearMonthOf(raw)) prodFrom = yearMonthOf(raw);
+    else notes.push(`${name}: ${shown}`);
+  }
+  if (prodFrom === null && prodTo === null && notes.length === 0) return null;
+  return { prodFrom, prodTo, note: notes.length ? notes.join('; ').slice(0, 300) : null };
+}
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -95,6 +148,20 @@ export function parseArticles(body: unknown): TecDocArticle[] {
         }),
       ),
     ];
+    const linkageLimits = new Map<number, LinkageLimit>();
+    for (const l of arr(a.linkages)) {
+      const r = obj(l);
+      const id = num(r?.linkageTargetId);
+      const limit = parseLinkageLimit(r?.linkageCriteria ?? r?.criteria);
+      if (id && limit) linkageLimits.set(id, limit);
+    }
+    const criteria = arr(a.articleCriteria).flatMap((c) => {
+      const r = obj(c);
+      const name = str(r?.criteriaDescription, r?.criteriaAbbrDescription);
+      const value = str(r?.formattedValue, r?.rawValue);
+      const unit = str(r?.criteriaUnitDescription);
+      return name && value ? [{ name: unit ? `${name} [${unit}]` : name, value }] : [];
+    });
     return [
       {
         supplierId: num(a.dataSupplierId),
@@ -103,6 +170,8 @@ export function parseArticles(body: unknown): TecDocArticle[] {
         genericName: str(generic?.genericArticleDescription, generic?.assemblyGroupName),
         oemNumbers,
         linkageTargetIds,
+        linkageLimits,
+        criteria,
       },
     ];
   });
@@ -183,6 +252,8 @@ export class TecDocClient {
       searchType: opts.by === 'oe' ? 1 : 0,
       includeGenericArticles: true,
       includeOEMNumbers: true,
+      includeArticleCriteria: true,
+      includeLinkageCriteria: true,
       includeLinkages: opts.linkages ?? true,
       linkagesPerPage: 100,
       perPage: 25,

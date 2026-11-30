@@ -17,6 +17,8 @@ export interface Classification {
   axle: 'front' | 'rear' | null;
   /** false — потрапило в «Інші запчастини» */
   recognized: boolean;
+  /** Параметри варіанта з назви: ремонтний розмір, шліци, ABS… */
+  attrs?: Record<string, string>;
 }
 
 export interface CatalogBuilder {
@@ -25,6 +27,8 @@ export interface CatalogBuilder {
   onCreated(count: number): void | Promise<void>;
   /** Тип «Інші запчастини»: такі деталі пробуємо розпізнати знову при кожній синхронізації */
   otherTypeId?: number;
+  /** Параметри варіанта з назви для деталі відомого типу (заповнюємо, якщо їх ще немає) */
+  variants?(partTypeId: number, name: string): Record<string, string>;
 }
 
 /** Бренди виробників авто: їхні номери — оригінальні (OEM) */
@@ -33,7 +37,8 @@ const OEM_BRANDS = new Set(
     'vag', 'vw', 'volkswagen', 'audi', 'skoda', 'seat', 'cupra', 'porsche', 'bmw', 'mini', 'mercedes', 'mercedes-benz', 'mb', 'opel',
     'vauxhall', 'ford', 'renault', 'dacia', 'nissan', 'infiniti', 'peugeot', 'citroen', 'ds', 'psa', 'fiat', 'alfa', 'lancia', 'jeep',
     'toyota', 'lexus', 'honda', 'mazda', 'mitsubishi', 'subaru', 'suzuki', 'hyundai', 'kia', 'mobis', 'chevrolet', 'gm', 'volvo',
-    'land', 'jaguar', 'tesla', 'lada', 'chery', 'geely',
+    'land', 'jaguar', 'tesla', 'lada', 'chery', 'geely', 'mopar', 'dodge', 'chrysler', 'cadillac', 'lincoln', 'acura', 'daewoo',
+    'ssangyong', 'byd', 'great', 'haval', 'mg', 'заз', 'ваз', 'motorcraft', 'acdelco',
   ].map((b) => normalizeText(b)),
 );
 

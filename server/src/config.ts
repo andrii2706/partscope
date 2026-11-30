@@ -6,22 +6,28 @@ export const DEFAULT_DATABASE_URL = 'postgresql://partscope:partscope@localhost:
 // .env має пріоритет над змінними Windows/системи: глобальний DATABASE_URL від іншого проєкту
 // інакше тихо перебиває налаштування PartScope.
 const systemDatabaseUrl = process.env.DATABASE_URL;
-const fileDatabaseUrl = dotenv.config({ override: true, quiet: true }).parsed?.DATABASE_URL;
+// «--env=.env.vercel» — команди бази (migrate, seed) для продакшен-бази без правки server/.env
+const envFile = process.argv.find((a) => a.startsWith('--env='))?.slice('--env='.length) || '.env';
+const fileDatabaseUrl = dotenv.config({ path: envFile, override: true, quiet: true }).parsed?.DATABASE_URL;
 
 function int(value: string | undefined, fallback: number): number {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+/** Адреса продакшену на Vercel (без ручного PUBLIC_URL) */
+const vercelUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : null;
+
 export const config = {
-  databaseUrl: process.env.DATABASE_URL || DEFAULT_DATABASE_URL,
+  // POSTGRES_URL — так змінну називають деякі інтеграції Vercel (Supabase, Neon)
+  databaseUrl: process.env.DATABASE_URL || process.env.POSTGRES_URL || DEFAULT_DATABASE_URL,
   databaseUrlSource: fileDatabaseUrl
-    ? 'server/.env'
+    ? `server/${envFile.replace(/^\.\//, '')}`
     : systemDatabaseUrl
       ? 'змінна середовища DATABASE_URL'
       : 'стандартна адреса (немає server/.env)',
   port: int(process.env.PORT, 4000),
-  corsOrigins: (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
+  corsOrigins: (process.env.CORS_ORIGIN ?? vercelUrl ?? 'http://localhost:5173')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
@@ -31,9 +37,13 @@ export const config = {
   /** Ключ для шифрування паролів/ключів доступу до баз постачальників. Обов'язково змінити в продакшені. */
   appSecret: process.env.APP_SECRET || 'dev-only-secret-change-me',
   /** Secure-cookie лише по HTTPS */
-  cookieSecure: process.env.COOKIE_SECURE === 'true',
+  cookieSecure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : !!process.env.VERCEL,
   /** Публічна адреса сайту — для посилань на сторінку запису */
-  publicUrl: (process.env.PUBLIC_URL ?? 'http://localhost:5173').replace(/\/$/, ''),
+  publicUrl: (process.env.PUBLIC_URL ?? vercelUrl ?? 'http://localhost:5173').replace(/\/$/, ''),
+  /** Vercel Cron надсилає «Authorization: Bearer <CRON_SECRET>» */
+  cronSecret: process.env.CRON_SECRET ?? '',
+  /** Секрет вебхука Telegram (заголовок X-Telegram-Bot-Api-Secret-Token) */
+  telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET ?? '',
   anthropicApiKey: process.env.ANTHROPIC_API_KEY ?? '',
   claudeModel: process.env.CLAUDE_MODEL || 'claude-sonnet-5-5',
   vinDecoder: (process.env.VIN_DECODER ?? 'nhtsa') as 'nhtsa' | 'off',
@@ -42,6 +52,10 @@ export const config = {
   turbosmsToken: process.env.TURBOSMS_TOKEN ?? '',
   turbosmsSender: process.env.TURBOSMS_SENDER ?? '',
   notifyMock: process.env.NOTIFY_MOCK === 'true',
+  /** Оплата пакетів і підписки: test — без реальних грошей (LiqPay/Monobank — після підключення) */
+  paymentProvider: (process.env.PAYMENT_PROVIDER || 'test').toLowerCase(),
+  /** Пошук без лімітів (розробка, внутрішня перевірка) */
+  billingOff: process.env.BILLING === 'off',
   /** TecDoc (TecAlliance). Без ключа й номера провайдера вимкнено. */
   tecdoc: {
     apiKey: process.env.TECDOC_API_KEY ?? '',
@@ -66,6 +80,12 @@ export function describeDatabase(url = config.databaseUrl): string {
 export function explainDbError(err: unknown): string | null {
   const e = (err as { cause?: { code?: string } })?.cause ?? (err as { code?: string });
   const target = `${describeDatabase()} (адреса взята з: ${config.databaseUrlSource})`;
+  if (process.env.VERCEL) {
+    if (!process.env.DATABASE_URL) return 'Не задано DATABASE_URL: Vercel → Settings → Environment Variables (або підключіть базу в Storage).';
+    if (e?.code === '28P01') return `Пароль бази не підійшов (${describeDatabase()}). Перевірте DATABASE_URL у налаштуваннях Vercel.`;
+    if (e?.code === 'ECONNREFUSED' || e?.code === 'ENOTFOUND' || e?.code === 'ETIMEDOUT')
+      return `Немає з'єднання з базою ${describeDatabase()}. Перевірте DATABASE_URL у налаштуваннях Vercel.`;
+  }
   switch (e?.code) {
     case '28P01':
       return `Пароль не підійшов для ${target}.\nНа цьому порту відповідає інший Postgres, не контейнер PartScope. Запустіть \`docker compose up -d db\` у папці partscope і перевірте порт у server/.env (має бути 5433).`;

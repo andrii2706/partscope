@@ -3,6 +3,7 @@ import { api, ApiError } from '../api';
 import { Badge, Button, ErrorNote, Spinner, Tabs } from '../components/ui';
 import { CatalogSuppliersTab } from './admin/CatalogSuppliersTab';
 import { DataTab } from './admin/DataTab';
+import { PricingTab } from './admin/PricingTab';
 import { DiagramsTab } from './admin/DiagramsTab';
 import type { AdminStats, Alias, AliasKind, Miss, PartTypeListItem } from '../types';
 
@@ -305,7 +306,7 @@ export default function AdminPage() {
   const [input, setInput] = useState('');
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [types, setTypes] = useState<PartTypeListItem[]>([]);
-  const [tab, setTab] = useState<'misses' | 'dict' | 'diagrams' | 'suppliers' | 'data'>('misses');
+  const [tab, setTab] = useState<'misses' | 'dict' | 'diagrams' | 'suppliers' | 'data' | 'pricing'>('misses');
   const [error, setError] = useState<string | null>(null);
 
   const loadStats = useCallback(() => {
@@ -400,6 +401,7 @@ export default function AdminPage() {
           ['diagrams', 'Схеми'],
           ['suppliers', 'Постачальники платформи'],
           ['data', 'Дані й TecDoc'],
+          ['pricing', 'Тарифи й оплати'],
         ]}
       />
 
@@ -408,6 +410,7 @@ export default function AdminPage() {
       {tab === 'diagrams' && <DiagramsTab token={token} types={types} />}
       {tab === 'suppliers' && <CatalogSuppliersTab token={token} />}
       {tab === 'data' && <DataTab token={token} />}
+      {tab === 'pricing' && <PricingTab token={token} />}
     </div>
   );
 }

@@ -42,3 +42,13 @@ export function useAuth(): AuthState {
   if (!ctx) throw new Error('useAuth поза AuthProvider');
   return ctx;
 }
+
+/** Куди веде «Кабінет» для цього акаунта */
+export function cabinetPath(user: AuthUser): string {
+  return user.kind === 'personal' ? '/me' : '/cabinet';
+}
+
+/** «Кабінет СТО», «Кабінет магазину», «Мій кабінет» */
+export function cabinetTitle(user: AuthUser): string {
+  return user.kind === 'personal' ? 'Мій кабінет' : user.stationKind === 'shop' ? 'Кабінет магазину' : 'Кабінет СТО';
+}

@@ -1,0 +1,1 @@
+ALTER TABLE "vehicle_makes" ADD COLUMN "country" text;

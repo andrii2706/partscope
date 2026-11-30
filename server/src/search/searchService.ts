@@ -1,13 +1,31 @@
 import type { CatalogEntry, PartClassifier } from '../llm/claude.js';
 import { foldText, normalizeNumber } from './normalize.js';
 import { extractNumbers, extractPosition, type Axle, type Side } from './parseQuery.js';
-import type { SearchRepository } from './repository.js';
+import { ATTRS, type VariantAttr } from '../variants/definitions.js';
+import { chipLabel, describeVariants, extractVariants, stripVariants, valueLabel, variantsOf, type Attrs } from '../variants/extract.js';
+import type { AttrCondition, FitInfo, SearchRepository } from './repository.js';
+import {
+  ANY_RANGE,
+  breakpointsWithin,
+  extractProduction,
+  fmt,
+  intersect,
+  PRODUCTION_HINT,
+  productionLabel,
+  rangeLabel,
+  sanitizeRange,
+  segments,
+  type ProdRange,
+} from './production.js';
 import { CONFIDENT_SCORE, decide, SynonymIndex, type Candidate } from './synonymIndex.js';
 import type { ArticleCard, ArticleRow, Clarification, PartTypeInfo, ResolvedVia, ResultGroup, SearchInput, SearchResponse } from './types.js';
 import { VehicleIndex, type ModelRecord } from './vehicleIndex.js';
 
 const SIDE_LABEL: Record<Side, string> = { left: 'Ліва', right: 'Права' };
 const AXLE_LABEL: Record<Axle, string> = { front: 'Передня вісь', rear: 'Задня вісь' };
+
+/** Скільки моделей марки показати в уточненні (решта — у виборі авто) */
+const MAX_MODEL_OPTIONS = 16;
 
 function modelLabel(makeName: string | null, m: ModelRecord): string {
   const years = `${m.yearFrom}–${m.yearTo ?? 'н.ч.'}`;
@@ -29,6 +47,8 @@ export class SearchService {
   private brands = new Map<string, string>();
   private makeNames = new Map<number, string>();
   private catalog: CatalogEntry[] = [];
+  /** Слова зі словника назв: їх не вирізаємо як параметри варіанта («двомасовий маховик») */
+  private aliasWords = new Set<string>();
   private loadedAt = 0;
 
   constructor(
@@ -49,6 +69,7 @@ export class SearchService {
     ]);
     this.synonyms.load(aliases);
     this.partTypes = new Map(types.map((t) => [t.id, t]));
+    this.aliasWords = new Set([...aliases.map((a) => a.alias), ...types.map((t) => t.name)].flatMap((x) => foldText(x).split(' ')).filter(Boolean));
     // Бренд розпізнаємо за першим словом: «mann» → «Mann-Filter», «febi» → «Febi Bilstein»
     this.brands = new Map();
     for (const b of brands) {
@@ -84,8 +105,8 @@ export class SearchService {
    * Та сама логіка, що й у пошуку, але без звернень до бази й без Claude: прайси бувають на сотні тисяч рядків.
    * Повертає null, якщо словник не впевнений.
    */
-  classifyName(name: string): { partTypeId: number; side: Side | null; axle: Axle | null } | null {
-    const { rest } = extractNumbers(name.slice(0, 200));
+  classifyName(name: string): { partTypeId: number; side: Side | null; axle: Axle | null; attrs: Attrs } | null {
+    const { rest } = extractNumbers(stripVariants(name.slice(0, 200), this.protectedWords(name.slice(0, 200))));
     let tokens = foldText(rest).split(' ').filter(Boolean);
     const hint = this.vehicles.detect(tokens);
     tokens = tokens.filter((_, i) => !hint.consumed.has(i));
@@ -104,7 +125,40 @@ export class SearchService {
       partTypeId: chosen.partTypeId,
       side: t?.hasSide ? (pos.side ?? null) : null,
       axle: t?.hasAxle ? (pos.axle ?? null) : null,
+      attrs: t ? extractVariants(this.withoutVehicle(name), t.slug, t.hasAxle ? null : (pos.axle ?? null)) : {},
     };
+  }
+
+  /** Параметри варіанта з назви для вже відомого типу (рядки прайсу для наявних деталей) */
+  variantsFromName(partTypeId: number, name: string): Attrs {
+    const t = this.partTypes.get(partTypeId);
+    return t ? extractVariants(name, t.slug) : {};
+  }
+
+  /**
+   * Слова, які не можна приймати за параметри варіанта: назви деталей зі словника
+   * і назва авто, яку знайдено в цьому запиті («спортейдж» — не «спортивний амортизатор», «l200» — не довжина).
+   */
+  private protectedWords(raw: string): Set<string> {
+    const tokens = foldText(raw).split(' ').filter(Boolean);
+    const hint = this.vehicles.detect(tokens);
+    if (hint.consumed.size === 0) return this.aliasWords;
+    return new Set([...this.aliasWords, ...[...hint.consumed].map((i) => tokens[i]!)]);
+  }
+
+  /** Текст без згадки авто — щоб «паджеро спорт» чи «l200» не стали параметрами деталі */
+  private withoutVehicle(raw: string): string {
+    const words = raw.split(/\s+/).filter(Boolean);
+    const folded = words.map((w) => foldText(w).split(' ').filter(Boolean));
+    const hint = this.vehicles.detect(folded.flat());
+    if (hint.consumed.size === 0) return raw;
+    let i = 0;
+    return words
+      .filter((_, wi) => {
+        const idx = folded[wi]!.map(() => i++);
+        return idx.length === 0 || !idx.every((x) => hint.consumed.has(x));
+      })
+      .join(' ');
   }
 
   /** Індекси в пам'яті завантажені (для каталогу з прайсів у фоні) */
@@ -124,7 +178,13 @@ export class SearchService {
     const supplierIds = input.supplierIds ?? [];
 
     // ---- 1. Номери та текстовий залишок
-    const { numbers, rest } = extractNumbers(q);
+    // Записи параметрів («27/36 abs 48», «+0.25», «6pk1050») не заважають розпізнати тип;
+    // номери беремо з повного запиту — «6PK1050» може бути й номером артикула
+    // Дата випуску в запиті («2016 р.в.», «06.2015») — окремо, щоб рік не став номером
+    const prodQ = extractProduction(q);
+    const production = intersect(sanitizeRange(input.production), prodQ.range);
+    const { numbers } = extractNumbers(prodQ.rest);
+    const { rest } = extractNumbers(stripVariants(prodQ.rest, this.protectedWords(prodQ.rest)));
     let tokens = foldText(rest).split(' ').filter(Boolean);
 
     // ---- 2. Авто, позиція, бренд
@@ -149,9 +209,12 @@ export class SearchService {
     });
     const fullTokens = tokensWithPosition.filter((t) => !(brand && this.brands.get(t) === brand));
 
+    // Лише марка («колодки на тойоту») — деталі для всіх її моделей і питання, яка саме модель
+    const makeModels = !input.modificationId && hint.makeId && hint.models.length === 0 ? this.vehicles.modelsOf(hint.makeId) : [];
     let modificationIds: number[] = [];
     if (input.modificationId) modificationIds = [input.modificationId];
     else if (hint.models.length > 0) modificationIds = await this.repo.modificationIdsForModels(hint.models.map((m) => m.id));
+    else if (makeModels.length > 0) modificationIds = await this.repo.modificationIdsForModels(makeModels.map((m) => m.id));
 
     const clarifications: Clarification[] = [];
     if (!input.modificationId && hint.models.length > 1) {
@@ -160,9 +223,19 @@ export class SearchService {
         question: 'Яке саме авто?',
         options: hint.models.map((m) => ({ modelId: m.id, label: modelLabel(hint.makeName, m) })),
       });
+    } else if (makeModels.length > 0) {
+      clarifications.push({
+        type: 'vehicle',
+        question: `Яка модель ${hint.makeName}?`,
+        options: makeModels.slice(0, MAX_MODEL_OPTIONS).map((m) => ({ modelId: m.id, label: modelLabel(null, m) })),
+      });
     }
 
     const groups: ResultGroup[] = [];
+    let variantAttrs: Attrs = {};
+    let variantNote: string | null = null;
+    let statsFilter: Parameters<SearchRepository['variantStats']>[0] | null = null;
+    let groupHasItems = false;
     let resolvedVia: ResolvedVia = 'none';
     let partTypeCandidates: Candidate[] = [];
     let message: string | null = null;
@@ -179,7 +252,7 @@ export class SearchService {
       }
       if (numberHits.length > 0) {
         resolvedVia = 'number';
-        const cards = await this.toCards(numberHits.slice(0, limit), modificationIds, true, supplierIds);
+        const cards = await this.toCards(numberHits.slice(0, limit), modificationIds, true, supplierIds, production);
         groups.push({
           kind: 'byNumber',
           title: numberHits.length === 1 ? 'Знайдено за номером' : 'Знайдено за номерами',
@@ -264,6 +337,17 @@ export class SearchService {
       const effAxle = axle ?? undefined;
       const perType = chosenIds.length > 1 ? Math.max(6, Math.floor(limit / chosenIds.length)) : limit;
       let anyUnfitted = false;
+
+      // Варіант деталі (ремонтний розмір, шліци, ABS…) — лише коли тип один
+      const single = chosenIds.length === 1 ? this.partTypes.get(chosenIds[0]!) : undefined;
+      if (single) {
+        variantAttrs = {
+          ...extractVariants(this.withoutVehicle(q), single.slug, single.hasAxle ? null : axle),
+          ...sanitizeAttrs(single.slug, input.attrs),
+        };
+      }
+      const attrConds = single ? toConditions(variantAttrs) : [];
+
       for (const id of chosenIds) {
         const type = this.partTypes.get(id);
         if (!type) continue;
@@ -273,25 +357,41 @@ export class SearchService {
           side: type.hasSide ? effSide : undefined,
           axle: type.hasAxle ? effAxle : undefined,
           brand: brand ?? undefined,
+          production,
           limit: perType,
         };
-        let rows = await this.repo.findByPartTypes({ ...filter, modificationIds });
-        if (rows.length === 0 && modificationIds.length > 0) {
-          rows = await this.repo.findByPartTypes(filter);
-          if (rows.length > 0) anyUnfitted = true;
+        const fetchRows = async (attrs: AttrCondition[]) => {
+          let fitted = true;
+          let rows = await this.repo.findByPartTypes({ ...filter, attrs, modificationIds });
+          if (rows.length === 0 && modificationIds.length > 0) {
+            rows = await this.repo.findByPartTypes({ ...filter, attrs });
+            if (rows.length > 0) fitted = false;
+          }
+          if (rows.length === 0 && brand) {
+            rows = await this.repo.findByPartTypes({ ...filter, attrs, brand: undefined, modificationIds });
+          }
+          return { rows, fitted };
+        };
+        let { rows, fitted } = await fetchRows(attrConds);
+        if (rows.length === 0 && attrConds.length > 0) {
+          // У постачальників параметр часто не вказано — показуємо такі, з приміткою
+          ({ rows, fitted } = await fetchRows(attrConds.map((c) => ({ ...c, orMissing: true }))));
+          variantNote =
+            rows.length > 0
+              ? 'Деталей із точно вказаним параметром не знайшли — показано ті, де параметр у постачальника не вказано. Звірте за номером або описом.'
+              : `Такого варіанта (${describeAttrs(type.slug, variantAttrs)}) у каталозі поки немає.`;
         }
-        if (rows.length === 0 && brand) {
-          rows = await this.repo.findByPartTypes({ ...filter, brand: undefined, modificationIds });
+        if (!fitted) anyUnfitted = true;
+        if (single) {
+          statsFilter = { ...filter, attrs: attrConds, modificationIds: fitted ? modificationIds : [] };
+          groupHasItems = rows.length > 0;
         }
         groups.push({
           kind: 'byPartType',
           title: type.name,
           partTypeId: id,
-          items: await this.toCards(rows, modificationIds, false, supplierIds),
+          items: await this.toCards(rows, modificationIds, false, supplierIds, production),
         });
-      }
-      if (anyUnfitted) {
-        message = 'Для цього авто немає підтвердженої застосовності — показані всі варіанти, перевірте за VIN.';
       }
 
       // Уточнення сторони/осі для обраного типу
@@ -311,6 +411,29 @@ export class SearchService {
             options: (['left', 'right'] as const).map((v) => ({ value: v, label: SIDE_LABEL[v] })),
           });
         }
+        if (type && statsFilter && groupHasItems) {
+          // Зміни конструкції протягом випуску: різні деталі до й після певного місяця
+          if (statsFilter.modificationIds?.length && !input.productionUnknown && (!production || production.from !== production.to)) {
+            const range = production ?? ANY_RANGE;
+            const points = breakpointsWithin(await this.repo.productionStats(statsFilter), range);
+            if (points.length > 0) {
+              clarifications.push({
+                type: 'production',
+                question: `Коли випущено авто? Деталь змінювали з ${points.map(fmt).join(', з ')}`,
+                hint: PRODUCTION_HINT,
+                breakpoints: points,
+                options: segments(points, range),
+              });
+            }
+          }
+          const stats = await this.repo.variantStats(statsFilter);
+          clarifications.push(...variantQuestions(type.slug, variantAttrs, stats, modificationIds.length > 0));
+        }
+      }
+      if (anyUnfitted || variantNote) {
+        message = [anyUnfitted ? 'Для цього авто немає підтвердженої застосовності — показані всі варіанти, перевірте за VIN.' : null, variantNote]
+          .filter(Boolean)
+          .join(' ');
       }
     }
 
@@ -328,7 +451,7 @@ export class SearchService {
             kind: 'byPartType',
             title: 'Збіг у назвах товарів',
             partTypeId: null,
-            items: await this.toCards(rows, modificationIds, false, supplierIds),
+            items: await this.toCards(rows, modificationIds, false, supplierIds, production),
           });
         }
       }
@@ -376,6 +499,11 @@ export class SearchService {
         side,
         axle,
         brand,
+        production: production ? { ...production, label: productionLabel(production) } : null,
+        variants: Object.entries(variantAttrs).flatMap(([key, value]) => {
+          const attr = ATTRS.get(key);
+          return attr ? [{ key, label: attr.label, value, valueLabel: value === '?' ? 'не знаю' : chipLabel(attr, value) }] : [];
+        }),
         vehicle:
           hint.models.length > 0 || hint.makeName
             ? {
@@ -406,14 +534,20 @@ export class SearchService {
     return this.partTypes.get(id)?.name ?? null;
   }
 
-  private async toCards(rows: ArticleRow[], modificationIds: number[], withAnalogs: boolean, supplierIds: number[]): Promise<ArticleCard[]> {
+  private async toCards(
+    rows: ArticleRow[],
+    modificationIds: number[],
+    withAnalogs: boolean,
+    supplierIds: number[],
+    production?: ProdRange | null,
+  ): Promise<ArticleCard[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.id);
     const analogs = await this.repo.analogsOf(ids);
     const analogIds = withAnalogs ? [...analogs.values()].flat().map((a) => a.id) : [];
     const allIds = [...new Set([...ids, ...analogIds])];
     const [fitting, offersMap] = await Promise.all([
-      modificationIds.length ? this.repo.fittingSet(allIds, modificationIds) : Promise.resolve(new Set<number>()),
+      modificationIds.length ? this.repo.fittingSet(allIds, modificationIds, production) : Promise.resolve(new Map<number, FitInfo>()),
       this.repo.offerSummaries(allIds, supplierIds),
     ]);
 
@@ -421,8 +555,10 @@ export class SearchService {
       ...r,
       partTypeName: this.partTypes.get(r.partTypeId)?.name ?? '',
       fits: modificationIds.length ? fitting.has(r.id) : null,
+      fitNote: fitNoteOf(fitting.get(r.id)),
       analogCount,
       bestOffer: offersMap.get(r.id) ?? null,
+      variants: describeVariants(this.partTypes.get(r.partTypeId)?.slug ?? '', r.attrs),
     });
 
     const cards = rows.map((r) => {
@@ -452,4 +588,94 @@ export function nameTerms(q: string): string[] {
     .split(/[^\p{L}\p{N}]+/u)
     .filter((w) => w.length >= 3 || /\d/.test(w));
   return [...new Set(words.slice(0, 5).map((w) => (/\d/.test(w) ? w : w.length > 5 ? w.slice(0, w.length - 2) : w.length > 4 ? w.slice(0, -1) : w)))];
+}
+
+// ---------- варіанти ----------
+
+const MAX_VARIANT_QUESTIONS = 2;
+
+/** Відповіді з клієнта: лише відомі параметри цього типу й правдоподібні значення */
+function sanitizeAttrs(slug: string, raw: Record<string, string> | undefined): Attrs {
+  if (!raw) return {};
+  const out: Attrs = {};
+  for (const { attr } of variantsOf(slug)) {
+    const v = raw[attr.key];
+    if (typeof v !== 'string' || v.length === 0 || v.length > 40) continue;
+    if (v === '?') out[attr.key] = v;
+    else if (attr.kind === 'enum') {
+      if (attr.options?.some((o) => o.value === v)) out[attr.key] = v;
+    } else if (attr.kind === 'number') {
+      if (/^\d{1,4}(\.\d{1,2})?$/.test(v)) out[attr.key] = String(Number(v));
+    } else if (/^[\p{L}\p{N} .x/+-]+$/u.test(v)) out[attr.key] = v;
+  }
+  return out;
+}
+
+function toConditions(attrs: Attrs): AttrCondition[] {
+  return Object.entries(attrs).flatMap(([key, value]): AttrCondition[] => {
+    if (value === '?') return [];
+    const pseudo = ATTRS.get(key)?.options?.find((o) => o.value === value && o.anyExcept);
+    return [pseudo ? { key, notValue: pseudo.anyExcept! } : { key, value }];
+  });
+}
+
+function describeAttrs(slug: string, attrs: Attrs): string {
+  return variantsOf(slug)
+    .flatMap(({ attr }) => (attrs[attr.key] && attrs[attr.key] !== '?' ? [`${attr.label.toLowerCase()}: ${valueLabel(attr, attrs[attr.key]!)}`] : []))
+    .join(', ');
+}
+
+function sortValues(attr: VariantAttr, values: string[]): string[] {
+  return attr.kind === 'number' ? values.sort((a, b) => Number(a) - Number(b)) : values.sort();
+}
+
+/**
+ * Питання асистента про варіант деталі.
+ * always — питаємо завжди (стан конкретного авто: капремонт, кількість шліців);
+ * ifDiffers — лише коли авто обрано, а підходять різні варіанти.
+ */
+function variantQuestions(slug: string, current: Attrs, stats: Map<string, Map<string, number>>, vehicleChosen: boolean): Clarification[] {
+  const out: Clarification[] = [];
+  for (const { attr, tv } of variantsOf(slug)) {
+    if (out.length >= MAX_VARIANT_QUESTIONS) break;
+    const cur = current[attr.key];
+    const pseudo = cur ? attr.options?.find((o) => o.value === cur && o.anyExcept) : undefined;
+    if (cur && !pseudo) continue;
+    const counts = stats.get(attr.key) ?? new Map<string, number>();
+    const known = [...counts.keys()];
+    const ask = tv.ask === 'always' || (vehicleChosen && known.length >= 2);
+    if (!ask) continue;
+
+    let options: Array<{ value: string; label: string; count: number | null }>;
+    if (attr.kind === 'enum') {
+      options = (attr.options ?? [])
+        .filter((o) => !o.anyExcept && o.value !== pseudo?.anyExcept)
+        .filter((o) => tv.ask === 'always' || counts.has(o.value))
+        .map((o) => ({ value: o.value, label: o.label, count: counts.get(o.value) ?? null }));
+    } else {
+      const common = tv.ask === 'always' ? (tv.common ?? attr.common ?? []) : [];
+      const values = sortValues(attr, [...new Set([...known, ...common])]).slice(0, 12);
+      options = values.map((v) => ({ value: v, label: valueLabel(attr, v), count: counts.get(v) ?? null }));
+    }
+    if (options.length === 0 && attr.kind !== 'number') continue;
+    out.push({
+      type: 'variant',
+      key: attr.key,
+      label: attr.label,
+      question: pseudo ? `${attr.label}: який саме?` : (tv.question ?? attr.question),
+      hint: tv.hint ?? attr.hint,
+      kind: attr.kind,
+      unit: attr.unit ?? null,
+      options,
+      allowInput: attr.kind === 'number',
+      range: tv.range ?? attr.range ?? null,
+    });
+  }
+  return out;
+}
+
+/** «з 06.2015 · з шасі № …» — обмеження деталі для обраного авто */
+function fitNoteOf(f: FitInfo | undefined): string | null {
+  if (!f) return null;
+  return [rangeLabel(f.prodFrom, f.prodTo), f.note].filter(Boolean).join(' · ') || null;
 }

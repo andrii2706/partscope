@@ -50,6 +50,34 @@
       "when": 1795169634929,
       "tag": "0006_tecdoc",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795598635953,
+      "tag": "0007_variants",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795614101617,
+      "tag": "0008_production_dates",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795616931977,
+      "tag": "0009_accounts_billing_api",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795685841934,
+      "tag": "0010_vehicle_countries",
+      "breakpoints": true
     }
   ]
 }

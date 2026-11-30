@@ -133,6 +133,23 @@ export const DEMO_DIAGRAMS: DemoDiagram[] = [
     ],
   },
   {
+    file: 'demo-crank.svg',
+    title: 'Кривошипно-шатунний механізм (капремонт двигуна)',
+    width: 900,
+    height: 520,
+    side: null,
+    axle: null,
+    spots: [
+      ['1', 214, 206, 60, 206, 'piston'],
+      ['2', 300, 174, 440, 150, 'piston-rings'],
+      ['3', 272, 345, 440, 320, 'conrod-bearings'],
+      ['4', 284, 415, 440, 400, 'main-bearings'],
+      ['5', 600, 372, 610, 470, 'thrust-washers'],
+      ['6', 130, 114, 60, 114, 'head-gasket'],
+      ['7', 531, 397, 520, 470, 'crankshaft-seal'],
+    ],
+  },
+  {
     file: 'demo-drivetrain.svg',
     title: 'Трансмісія (вид зверху)',
     width: 900,

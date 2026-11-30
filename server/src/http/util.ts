@@ -5,6 +5,8 @@ export class HttpError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    /** Додаткові поля відповіді: { code, quota } — клієнт за ними показує, що робити далі */
+    public readonly extra?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -21,7 +23,7 @@ export function parse<T>(schema: ZodType<T>, data: unknown): T {
 
 export function errorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction): void {
   if (err instanceof HttpError) {
-    res.status(err.status).json({ error: err.message });
+    res.status(err.status).json({ ...(err.extra ?? {}), error: err.message });
     return;
   }
   if (err instanceof ZodError) {

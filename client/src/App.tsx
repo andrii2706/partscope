@@ -1,7 +1,10 @@
+import { productionText } from './lib/format';
+import PayTestPage from './pages/PayTestPage';
+import PersonalPage from './pages/PersonalPage';
 import { Link, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { CarIcon, CartIcon, SearchIcon, UserIcon, XIcon } from './components/icons';
 import { VehiclePicker } from './components/VehiclePicker';
-import { useAuth } from './lib/auth';
+import { cabinetPath, cabinetTitle, useAuth } from './lib/auth';
 import { useCart } from './lib/cart';
 import { useVehicle } from './lib/vehicle';
 import AdminPage from './pages/AdminPage';
@@ -12,7 +15,7 @@ import PublicBookingPage from './pages/PublicBookingPage';
 import SearchPage from './pages/SearchPage';
 
 function VehicleChip() {
-  const { vehicle, openPicker, setModificationId } = useVehicle();
+  const { vehicle, openPicker, setModificationId, production } = useVehicle();
   if (!vehicle) {
     return (
       <button
@@ -35,6 +38,7 @@ function VehicleChip() {
       >
         <CarIcon className="size-4 shrink-0 text-muted" />
         <span className="truncate">{vehicle.label}</span>
+        {production && <span className="shrink-0 text-muted">· {productionText(production)}</span>}
       </button>
       <button
         onClick={() => setModificationId(null)}
@@ -86,9 +90,13 @@ export default function App() {
                   <span className="ml-0.5 min-w-5 rounded-full bg-accent px-1.5 text-center text-[11px] font-bold leading-5 text-white">{count}</span>
                 )}
               </NavLink>
-              <NavLink to={user ? '/cabinet' : '/login'} className={navClass} title={user ? `Кабінет: ${user.stationName}` : 'Вхід для СТО'}>
+              <NavLink
+                to={user ? cabinetPath(user) : '/login'}
+                className={navClass}
+                title={user ? `${cabinetTitle(user)}${user.stationName ? `: ${user.stationName}` : ''}` : 'Вхід: особистий кабінет, СТО, магазин'}
+              >
                 <UserIcon />
-                <span className="hidden sm:inline">{user ? 'Кабінет СТО' : 'Для СТО'}</span>
+                <span className="hidden sm:inline">{user ? cabinetTitle(user) : 'Увійти'}</span>
               </NavLink>
             </nav>
             <div className="ml-auto">
@@ -104,6 +112,8 @@ export default function App() {
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/register" element={<AuthPage mode="register" />} />
           <Route path="/cabinet/*" element={<CabinetPage />} />
+          <Route path="/me/*" element={<PersonalPage />} />
+          <Route path="/pay/test/:id" element={<PayTestPage />} />
           <Route path="/s/:slug" element={<PublicBookingPage />} />
           <Route path="/admin" element={<AdminPage />} />
         </Routes>

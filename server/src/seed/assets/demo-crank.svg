@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" font-family="Arial, sans-serif">
+  <rect width="900" height="520" fill="#ffffff"/>
+  <text x="20" y="30" font-size="16" font-weight="bold" fill="#1d1d1f">Кривошипно-шатунний механізм — розріз циліндра й корінна шийка збоку</text>
+  <text x="20" y="508" font-size="12" fill="#aeaeb2">ЗАГАЛЬНА СХЕМА PartScope (не схема виробника) — деталі капремонту бувають стандартного й ремонтного розміру</text>
+
+  <!-- головка блоку і прокладка ГБЦ -->
+  <rect x="110" y="70" width="280" height="40" rx="6" fill="#8e8e93"/>
+  <text x="250" y="96" font-size="13" fill="#f2f2f5" text-anchor="middle">головка блоку</text>
+  <rect x="110" y="110" width="280" height="9" fill="#0f766e"/>
+
+  <!-- блок циліндрів -->
+  <path d="M120 119 H380 V450 H310 V430 H190 V450 H120 Z" fill="#aeaeb2" stroke="#636366" stroke-width="3"/>
+  <rect x="186" y="119" width="128" height="185" fill="#e5e5ea"/>
+  <path d="M186 119 V304 M314 119 V304" stroke="#636366" stroke-width="3"/>
+  <rect x="140" y="300" width="220" height="130" rx="10" fill="#d1d1d6"/>
+
+  <!-- поршень з кільцями -->
+  <rect x="192" y="150" width="116" height="78" rx="6" fill="#636366"/>
+  <path d="M192 162 H308 M192 174 H308 M192 186 H308" stroke="#1d1d1f" stroke-width="4"/>
+  <circle cx="250" cy="208" r="11" fill="#d1d1d6" stroke="#1d1d1f" stroke-width="3"/>
+
+  <!-- шатун -->
+  <path d="M250 208 L250 335" stroke="#48484a" stroke-width="24" stroke-linecap="round"/>
+  <circle cx="250" cy="345" r="32" fill="#48484a"/>
+  <circle cx="250" cy="345" r="22" fill="#e5e5ea" stroke="#d97706" stroke-width="6"/>
+
+  <!-- щока колінвалу і корінна шийка -->
+  <path d="M226 345 L226 412 L274 412 L274 345" fill="#8e8e93"/>
+  <rect x="196" y="410" width="108" height="40" rx="4" fill="#8e8e93" stroke="#636366" stroke-width="3"/>
+  <circle cx="250" cy="415" r="34" fill="none" stroke="#d97706" stroke-width="7"/>
+  <circle cx="250" cy="415" r="26" fill="#636366"/>
+
+  <!-- вид збоку: корінна шийка, упорні півкільця, сальник -->
+  <text x="520" y="330" font-size="13" fill="#6e6e73">корінна шийка — вид збоку</text>
+  <rect x="540" y="378" width="230" height="38" rx="6" fill="#636366"/>
+  <rect x="520" y="370" width="22" height="54" rx="4" fill="#1d1d1f"/>
+  <rect x="596" y="362" width="9" height="70" rx="2" fill="#d97706"/>
+  <rect x="706" y="362" width="9" height="70" rx="2" fill="#d97706"/>
+  <path d="M605 418 H706" stroke="#d97706" stroke-width="8"/>
+  <rect x="600" y="428" width="110" height="20" rx="3" fill="#aeaeb2" stroke="#636366" stroke-width="2"/>
+
+  <!-- розгорнуто: поршень, кільця, вкладиші -->
+  <text x="520" y="70" font-size="13" fill="#6e6e73">розміри вибиті на днищі поршня й звороті вкладиша</text>
+  <rect x="540" y="96" width="110" height="86" rx="8" fill="#636366"/>
+  <text x="595" y="122" font-size="13" fill="#f2f2f5" text-anchor="middle">+0.50</text>
+  <ellipse cx="760" cy="108" rx="62" ry="10" fill="none" stroke="#1d1d1f" stroke-width="5"/>
+  <ellipse cx="760" cy="138" rx="62" ry="10" fill="none" stroke="#1d1d1f" stroke-width="5"/>
+  <ellipse cx="760" cy="168" rx="62" ry="10" fill="none" stroke="#636366" stroke-width="7"/>
+  <path d="M560 270 A40 40 0 0 1 640 270" fill="none" stroke="#d97706" stroke-width="12"/>
+  <path d="M680 270 A40 40 0 0 1 760 270" fill="none" stroke="#d97706" stroke-width="12"/>
+  <text x="600" y="294" font-size="12" fill="#6e6e73" text-anchor="middle">STD</text>
+  <text x="720" y="294" font-size="12" fill="#6e6e73" text-anchor="middle">0.25</text>
+</svg>

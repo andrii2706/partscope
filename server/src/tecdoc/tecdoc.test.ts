@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseArticles, parseVehicles, TecDocClient, TecDocError, yearOf } from './client.js';
+import { parseArticles, parseLinkageLimit, parseVehicles, TecDocClient, TecDocError, yearMonthOf, yearOf } from './client.js';
 import { litresOf, matchModifications, type OurModification } from './enrich.js';
 
 const CFG = { apiKey: 'k3y', providerId: 123, country: 'ua', lang: 'uk', url: 'https://tecdoc.example/pegasus-3-0/x.jsonEndpoint' };
@@ -18,8 +18,20 @@ const ARTICLES_BODY = {
         { articleNumber: '5Q0411315A', mfrName: 'AUDI' },
         { articleNumber: '', mfrName: 'SKODA' },
       ],
+      articleCriteria: [
+        { criteriaDescription: 'Довжина', criteriaUnitDescription: 'мм', formattedValue: '285' },
+        { criteriaDescription: 'Сторона встановлення', formattedValue: 'Передня вісь' },
+      ],
       linkages: [
-        { linkageTargetTypeId: 2, linkageTargetType: 'P', linkageTargetId: 111 },
+        {
+          linkageTargetTypeId: 2,
+          linkageTargetType: 'P',
+          linkageTargetId: 111,
+          linkageCriteria: [
+            { criteriaDescription: 'з року випуску', rawValue: '201506', formattedValue: '06.2015' },
+            { criteriaDescription: 'до номера шасі', formattedValue: 'FE-123456' },
+          ],
+        },
         { linkageTargetType: 'P', linkageTargetId: 111 },
         { linkageTargetType: 'O', linkageTargetId: 999 },
         { linkageTargetId: 222 },
@@ -34,6 +46,19 @@ describe('TecDoc: розбір відповідей', () => {
     const [a, ...rest] = parseArticles(ARTICLES_BODY);
     expect(rest).toHaveLength(0);
     expect(a).toMatchObject({ brand: 'LEMFÖRDER', number: '35070 01', genericName: 'Тяга / стійка, стабілізатор', linkageTargetIds: [111, 222] });
+    expect(a!.linkageLimits.get(111)).toEqual({ prodFrom: 201506, prodTo: null, note: 'до номера шасі: FE-123456' });
+    expect(a!.linkageLimits.has(222)).toBe(false);
+    expect(parseLinkageLimit([{ criteriaDescription: 'Year of construction to', rawValue: '2017' }])).toEqual({
+      prodFrom: null,
+      prodTo: 201712,
+      note: null,
+    });
+    expect(yearMonthOf('06/2015')).toBe(201506);
+    expect(yearMonthOf('2015-6')).toBeNull();
+    expect(a!.criteria).toEqual([
+      { name: 'Довжина [мм]', value: '285' },
+      { name: 'Сторона встановлення', value: 'Передня вісь' },
+    ]);
     expect(a!.oemNumbers).toEqual([
       { number: '5Q0 411 315', brand: 'VW' },
       { number: '5Q0411315A', brand: 'AUDI' },

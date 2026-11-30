@@ -15,10 +15,15 @@
     "db:setup": "npm run db:migrate && npm run db:seed",
     "db:migrate:prod": "node dist/db/migrate.js",
     "test": "vitest run",
-    "db:clear-demo": "tsx src/maintenance/clearDemoCli.ts"
+    "db:clear-demo": "tsx src/maintenance/clearDemoCli.ts",
+    "db:vehicles": "tsx src/maintenance/syncVehiclesCli.ts",
+    "telegram:webhook": "tsx src/maintenance/telegramWebhookCli.ts",
+    "vercel-build": "node scripts/vercel-build.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.9.0",
+    "@vercel/blob": "^2.9.0",
+    "@vercel/functions": "^3.11.4",
     "cors": "^2.8.5",
     "dotenv": "^17.2.0",
     "drizzle-orm": "^0.45.4",
@@ -36,6 +41,7 @@
     "@types/node": "^22.15.0",
     "@types/pg": "^8.15.0",
     "drizzle-kit": "^0.31.4",
+    "esbuild": "^0.28.2",
     "tsx": "^4.20.0",
     "typescript": "~5.9.3",
     "vitest": "^3.2.4"

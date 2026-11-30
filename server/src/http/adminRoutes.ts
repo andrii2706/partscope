@@ -1,10 +1,11 @@
+import { getPricing, pricingSchema, setPricing } from '../billing/pricing.js';
 import { timingSafeEqual } from 'node:crypto';
 import { and, asc, desc, eq, gte, ilike, inArray, or, sql } from 'drizzle-orm';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { clearDemoData, demoStats } from '../maintenance/demoData.js';
-import { partAliases, partTypes, searchLogs } from '../db/schema.js';
+import { partAliases, partTypes, payments, searchLogs } from '../db/schema.js';
 import { normalizeText } from '../search/normalize.js';
 import type { TecDocService } from '../tecdoc/enrich.js';
 import type { SearchService } from '../search/searchService.js';
@@ -30,6 +31,39 @@ const aliasKinds = ['technical', 'folk', 'sto', 'ru', 'en', 'pl', 'de', 'typo'] 
 export function adminRoutes(db: Db, service: SearchService, adminToken: string, tecdoc: TecDocService | null = null): Router {
   const r = Router();
   r.use(requireAdmin(adminToken));
+
+  /** Тарифи: безкоштовні пошуки, пакети, підписка */
+  r.get('/pricing', async (_req, res) => {
+    res.json(await getPricing(db));
+  });
+  r.put('/pricing', async (req, res) => {
+    const parsed = pricingSchema.safeParse(req.body);
+    if (!parsed.success) throw new HttpError(400, 'Перевірте тарифи: ' + parsed.error.issues.map((i) => i.path.join('.')).join(', '));
+    const ids = parsed.data.packs.map((p) => p.id);
+    if (new Set(ids).size !== ids.length) throw new HttpError(400, 'Ідентифікатори пакетів мають бути різні');
+    res.json(await setPricing(db, parsed.data));
+  });
+
+  /** Останні оплати (усі кабінети) */
+  r.get('/payments', async (_req, res) => {
+    const rows = await db
+      .select({
+        id: payments.id,
+        createdAt: payments.createdAt,
+        paidAt: payments.paidAt,
+        title: payments.title,
+        amountUah: payments.amountUah,
+        status: payments.status,
+        provider: payments.provider,
+        ownerType: payments.ownerType,
+        ownerId: payments.ownerId,
+        owner: sql<string>`case when ${payments.ownerType} = 'station' then (select name from stations where id = ${payments.ownerId}) else (select email from users where id = ${payments.ownerId}) end`,
+      })
+      .from(payments)
+      .orderBy(desc(payments.id))
+      .limit(100);
+    res.json(rows);
+  });
 
   /** Стан підключення TecDoc */
   r.get('/tecdoc', async (_req, res) => {

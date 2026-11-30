@@ -57,7 +57,13 @@ export function CatalogSuppliersTab({ token }: { token: string }) {
                 </div>
                 <div className="text-xs text-muted">
                   {s.offerCount.toLocaleString('uk-UA')} позицій
-                  {s.connector === 'feed' ? ` · ${s.feedUrl}` : s.connector === 'link' ? ' · лише посилання на сайт' : ' · згенеровані ціни'}
+                  {s.connector === 'feed'
+                    ? ` · ${s.feedUrl}`
+                    : s.connector === 'link'
+                      ? ' · лише посилання на сайт'
+                      : s.connector === 'api'
+                        ? ` · API ${s.apiConfig?.url ?? ''}`
+                        : ' · згенеровані ціни'}
                 </div>
                 {s.lastSyncStatus === 'error' && <div className="text-xs text-red-600">{s.lastSyncMessage}</div>}
               </div>
@@ -93,6 +99,7 @@ export function CatalogSuppliersTab({ token }: { token: string }) {
           key={form.s?.id ?? 'new'}
           initial={form.s}
           onPreview={admin.previewFeed}
+          onPreviewApi={admin.previewApi}
           onCancel={() => setForm({ open: false, s: null })}
           onSave={async (b) => {
             const r = form.s ? await admin.updateSupplier(form.s.id, b) : await admin.createSupplier(b);

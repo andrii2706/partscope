@@ -13,6 +13,14 @@
     "start": "npm --prefix server start",
     "db:migrate": "npm --prefix server run db:migrate",
     "db:seed": "npm --prefix server run db:seed --",
-    "db:clear-demo": "npm --prefix server run db:clear-demo"
+    "db:clear-demo": "npm --prefix server run db:clear-demo",
+    "db:vehicles": "npm --prefix server run db:vehicles",
+    "vercel-build": "npm --prefix server run vercel-build",
+    "vercel:db:migrate": "npm --prefix server run db:migrate -- --env=.env.vercel",
+    "vercel:db:seed": "npm --prefix server run db:seed -- --env=.env.vercel",
+    "vercel:telegram": "npm --prefix server run telegram:webhook -- --env=.env.vercel"
+  },
+  "engines": {
+    "node": "22.x"
   }
 }

@@ -6,6 +6,9 @@ import { DEFAULT_WORK_HOURS } from '../booking/slots.js';
 import type { Db } from '../db/client.js';
 import { stations, users } from '../db/schema.js';
 import { hashPassword, verifyPassword } from '../lib/crypto.js';
+import { guestIdOf } from '../billing/actor.js';
+import { getPricing } from '../billing/pricing.js';
+import { adoptGuestWallet } from '../billing/quota.js';
 import { HttpError, parse } from './util.js';
 
 const email = z.string().trim().toLowerCase().email('некоректний email').max(200);
@@ -14,12 +17,51 @@ const password = z.string().min(8, 'пароль — щонайменше 8 си
 /** «СТО Гараж №1, Львів» → «sto-garazh-1» */
 function slugify(name: string): string {
   const map: Record<string, string> = {
-    а: 'a', б: 'b', в: 'v', г: 'h', ґ: 'g', д: 'd', е: 'e', є: 'ie', ж: 'zh', з: 'z', и: 'y', і: 'i', ї: 'i', й: 'i',
-    к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts', ч: 'ch',
-    ш: 'sh', щ: 'shch', ь: '', ю: 'iu', я: 'ia', ы: 'y', э: 'e', ъ: '', ё: 'e',
+    а: 'a',
+    б: 'b',
+    в: 'v',
+    г: 'h',
+    ґ: 'g',
+    д: 'd',
+    е: 'e',
+    є: 'ie',
+    ж: 'zh',
+    з: 'z',
+    и: 'y',
+    і: 'i',
+    ї: 'i',
+    й: 'i',
+    к: 'k',
+    л: 'l',
+    м: 'm',
+    н: 'n',
+    о: 'o',
+    п: 'p',
+    р: 'r',
+    с: 's',
+    т: 't',
+    у: 'u',
+    ф: 'f',
+    х: 'kh',
+    ц: 'ts',
+    ч: 'ch',
+    ш: 'sh',
+    щ: 'shch',
+    ь: '',
+    ю: 'iu',
+    я: 'ia',
+    ы: 'y',
+    э: 'e',
+    ъ: '',
+    ё: 'e',
   };
   const s = [...name.toLowerCase()].map((c) => map[c] ?? c).join('');
-  return s.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'sto';
+  return (
+    s
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'sto'
+  );
 }
 
 // Простий захист від перебору паролів: 10 невдалих спроб на IP за 15 хв
@@ -38,19 +80,35 @@ export function authRoutes(db: Db): Router {
   const r = Router();
 
   r.post('/register', async (req, res) => {
+    const person = { name: z.string().trim().min(2, 'вкажіть ім’я').max(80), email, password };
     const body = parse(
-      z.object({
-        stationName: z.string().trim().min(2, 'вкажіть назву СТО').max(120),
-        city: z.string().trim().max(80).optional(),
-        phone: z.string().trim().max(40).optional(),
-        name: z.string().trim().min(2, 'вкажіть ім’я').max(80),
-        email,
-        password,
-      }),
-      req.body,
+      z.discriminatedUnion('accountType', [
+        z.object({ accountType: z.literal('personal'), ...person }),
+        z.object({
+          // sto — СТО; shop — магазин автозапчастин. Без accountType — СТО (як раніше)
+          accountType: z.enum(['sto', 'shop']),
+          stationName: z.string().trim().min(2, 'вкажіть назву').max(120),
+          city: z.string().trim().max(80).optional(),
+          phone: z.string().trim().max(40).optional(),
+          ...person,
+        }),
+      ]),
+      { accountType: 'sto', ...(req.body ?? {}) },
     );
     const [exists] = await db.select({ id: users.id }).from(users).where(eq(users.email, body.email));
     if (exists) throw new HttpError(409, 'Користувач із таким email уже є — увійдіть');
+
+    if (body.accountType === 'personal') {
+      const [u] = await db
+        .insert(users)
+        .values({ stationId: null, email: body.email, name: body.name, passwordHash: await hashPassword(body.password), role: 'owner' })
+        .returning();
+      // Безкоштовні пошуки, вже витрачені без входу, не відновлюються
+      await adoptGuestWallet(db, guestIdOf(req), u!.id);
+      await createSession(db, res, u!.id);
+      return res.status(201).json({ ok: true });
+    }
+    const pricing = await getPricing(db);
 
     const base = slugify(body.stationName);
     const [{ n } = { n: 0 }] = await db
@@ -62,7 +120,17 @@ export function authRoutes(db: Db): Router {
     const user = await db.transaction(async (tx) => {
       const [station] = await tx
         .insert(stations)
-        .values({ name: body.stationName, slug, city: body.city, phone: body.phone, workHours: DEFAULT_WORK_HOURS })
+        .values({
+          kind: body.accountType,
+          name: body.stationName,
+          slug,
+          city: body.city,
+          phone: body.phone,
+          workHours: DEFAULT_WORK_HOURS,
+          // Магазину онлайн-запис на ремонт не потрібен
+          onlineBooking: body.accountType === 'sto',
+          trialUntil: new Date(Date.now() + pricing.trialDays * 86400_000),
+        })
         .returning();
       const [u] = await tx
         .insert(users)

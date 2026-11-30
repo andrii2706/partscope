@@ -1,3 +1,4 @@
+import { background } from '../runtime.js';
 import { and, eq } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { bookings, notifications, stations } from '../db/schema.js';
@@ -149,6 +150,6 @@ export async function setBookingStatus(
     .set(patch)
     .where(and(eq(bookings.id, bookingId), eq(bookings.stationId, stationId)))
     .returning();
-  if (b && notifier && patch.status && patch.status !== before.status) void notifier.bookingStatusChanged(b.id, patch.status);
+  if (b && notifier && patch.status && patch.status !== before.status) background(notifier.bookingStatusChanged(b.id, patch.status), 'сповіщення');
   return b ?? null;
 }

@@ -1,9 +1,14 @@
+import { shrinkImage } from './lib/shrinkImage';
 import type {
+  AccountType,
+  AdminPayment,
   AdminStats,
   Alias,
   AliasKind,
+  ApiPreview,
   ArticleDetail,
   AuthUser,
+  BillingStatus,
   Booking,
   BookingStatus,
   CarDetail,
@@ -29,8 +34,11 @@ import type {
   NotifySettings,
   NotifyState,
   PartTypeListItem,
+  Payment,
   PhotoResponse,
+  Pricing,
   PublicStation,
+  QuotaStatus,
   SearchParams,
   SearchResponse,
   Slot,
@@ -38,6 +46,7 @@ import type {
   Station,
   StorePreset,
   Supplier,
+  SupplierApiConfig,
   SupplierInput,
   SyncResult,
   TecDocEnrichResult,
@@ -51,6 +60,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** Додаткові поля відповіді: { code: 'quota', quota } */
+    public data: Record<string, unknown> | null = null,
   ) {
     super(message);
   }
@@ -67,7 +78,8 @@ async function request<T>(path: string, init: RequestInit = {}, adminToken?: str
     throw new ApiError(0, 'Сервер недоступний. Перевірте, що API запущено.');
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(res.status, (data as { error?: string } | null)?.error ?? `Помилка ${res.status}`);
+  if (!res.ok)
+    throw new ApiError(res.status, (data as { error?: string } | null)?.error ?? `Помилка ${res.status}`, data as Record<string, unknown> | null);
   return data as T;
 }
 
@@ -84,9 +96,9 @@ export const api = {
   health: () => request<Health>('/health'),
   examples: () => request<{ folk: string[]; numbers: string[] }>('/examples'),
   search: (p: SearchParams) => request<SearchResponse>('/search', json('POST', p)),
-  searchPhoto: (file: File, modificationId?: number) => {
+  searchPhoto: async (file: File, modificationId?: number) => {
     const fd = new FormData();
-    fd.append('image', file);
+    fd.append('image', await shrinkImage(file));
     if (modificationId) fd.append('modificationId', String(modificationId));
     return request<PhotoResponse>('/search/photo', { method: 'POST', body: fd });
   },
@@ -98,6 +110,7 @@ export const api = {
   cartQuote: (articleIds: number[]) => request<{ items: CartQuoteItem[] }>('/cart/quote', json('POST', { articleIds })),
   makes: () => request<Make[]>('/vehicles/makes'),
   models: (makeId: number) => request<Model[]>(`/vehicles/models?${qs({ makeId })}`),
+  model: (id: number) => request<Model>(`/vehicles/models/${id}`),
   modifications: (modelId: number) => request<Modification[]>(`/vehicles/modifications?${qs({ modelId })}`),
   modification: (id: number) => request<ModificationInfo>(`/vehicles/modifications/${id}`),
   vin: (vin: string) => request<VinMatch>('/vehicles/vin', json('POST', { vin })),
@@ -106,9 +119,24 @@ export const api = {
   auth: {
     me: () => request<{ user: AuthUser | null }>('/auth/me'),
     login: (email: string, password: string) => request<{ ok: true }>('/auth/login', json('POST', { email, password })),
-    register: (b: { stationName: string; city?: string; phone?: string; name: string; email: string; password: string }) =>
+    register: (b: { accountType: AccountType; stationName?: string; city?: string; phone?: string; name: string; email: string; password: string }) =>
       request<{ ok: true }>('/auth/register', json('POST', b)),
     logout: () => request<{ ok: true }>('/auth/logout', { method: 'POST' }),
+  },
+
+  billing: {
+    status: () => request<BillingStatus>('/billing/status'),
+    pricing: () =>
+      request<{ freeSearches: number; packs: Pricing['packs']; subscription: Pricing['subscription']; trialDays: number; provider: string }>(
+        '/billing/pricing',
+      ),
+    history: () => request<Array<{ query: string; kind: 'free' | 'credit' | 'subscription'; createdAt: string }>>('/billing/history'),
+    payments: () => request<Payment[]>('/billing/payments'),
+    payment: (id: number) => request<Payment>(`/billing/payments/${id}`),
+    checkout: (product: string, returnTo?: string) =>
+      request<{ paymentId: number; url: string }>('/billing/checkout', json('POST', { product, returnTo })),
+    testPay: (id: number, result: 'paid' | 'cancelled') =>
+      request<{ payment: Payment; quota: QuotaStatus }>(`/billing/payments/${id}/test`, json('POST', { result })),
   },
 
   station: {
@@ -141,6 +169,8 @@ export const api = {
     setSupplierEnabled: (id: number, enabled: boolean) => request<{ ok: true }>(`/station/suppliers/${id}/enabled`, json('PUT', { enabled })),
     previewFeed: (b: { supplierId?: number; feedUrl: string; feedFormat: FeedFormat; feedMapping: FeedMapping; auth?: FeedAuth }) =>
       request<FeedPreview>('/station/suppliers/preview', json('POST', b)),
+    previewApi: (b: { supplierId?: number; apiConfig: SupplierApiConfig; auth?: FeedAuth; sampleNumber: string; sampleBrand?: string }) =>
+      request<ApiPreview>('/station/suppliers/api-preview', json('POST', b)),
     createSupplier: (b: SupplierInput) => request<Supplier>('/station/suppliers', json('POST', b)),
     updateSupplier: (id: number, b: SupplierInput) => request<Supplier>(`/station/suppliers/${id}`, json('PUT', b)),
     deleteSupplier: (id: number) => request<{ ok: true }>(`/station/suppliers/${id}`, { method: 'DELETE' }),
@@ -179,12 +209,13 @@ export const api = {
 
     diagrams: () => request<DiagramListItem[]>('/admin/diagrams', {}, token),
     diagram: (id: number) => request<DiagramDetail>(`/admin/diagrams/${id}`, {}, token),
-    uploadDiagram: (b: { title: string; modelId: number | null; source?: string; image: File }) => {
+    uploadDiagram: async (b: { title: string; modelId: number | null; source?: string; image: File }) => {
       const fd = new FormData();
       fd.append('title', b.title);
       fd.append('modelId', b.modelId ? String(b.modelId) : '');
       if (b.source) fd.append('source', b.source);
-      fd.append('image', b.image);
+      // Схеми потрібні чіткими: зменшуємо лише великі файли (ліміт запиту на Vercel — 4,5 МБ)
+      fd.append('image', await shrinkImage(b.image, { maxSide: 3200, maxBytes: 4 * 1024 * 1024, quality: 0.92 }));
       return request<DiagramListItem>('/admin/diagrams', { method: 'POST', body: fd }, token);
     },
     saveHotspots: (id: number, hotspots: Hotspot[]) =>
@@ -208,6 +239,11 @@ export const api = {
     suppliers: () => request<Supplier[]>('/admin/suppliers', {}, token),
     previewFeed: (b: { supplierId?: number; feedUrl: string; feedFormat: FeedFormat; feedMapping: FeedMapping; auth?: FeedAuth }) =>
       request<FeedPreview>('/admin/suppliers/preview', json('POST', b), token),
+    previewApi: (b: { supplierId?: number; apiConfig: SupplierApiConfig; auth?: FeedAuth; sampleNumber: string; sampleBrand?: string }) =>
+      request<ApiPreview>('/admin/suppliers/api-preview', json('POST', b), token),
+    pricing: () => request<Pricing>('/admin/pricing', {}, token),
+    savePricing: (p: Pricing) => request<Pricing>('/admin/pricing', json('PUT', p), token),
+    payments: () => request<AdminPayment[]>('/admin/payments', {}, token),
     createSupplier: (b: SupplierInput & { description?: string | null }) => request<{ id: number }>('/admin/suppliers', json('POST', b), token),
     updateSupplier: (id: number, b: SupplierInput & { description?: string | null }) =>
       request<{ id: number }>(`/admin/suppliers/${id}`, json('PUT', b), token),

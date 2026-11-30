@@ -6,11 +6,16 @@ import { CartIcon, CheckIcon, ChevronIcon } from './icons';
 import type { ArticleCard, ResultGroup } from '../types';
 import { Badge } from './ui';
 
-function FitBadge({ fits }: { fits: boolean | null }) {
+function FitBadge({ fits, note }: { fits: boolean | null; note?: string | null }) {
   if (fits === true)
     return (
       <span className="inline-flex items-center gap-1 text-xs font-medium text-ok">
         <CheckIcon className="size-3.5" /> Підходить
+        {note && (
+          <span className="font-normal text-warn" title="Конструкцію змінювали протягом випуску — звірте дату випуску авто">
+            · {note}
+          </span>
+        )}
       </span>
     );
   if (fits === false)
@@ -79,12 +84,21 @@ function Row({ a, onOpen, compact }: { a: ArticleCard; onOpen: (id: number) => v
           <span className="font-semibold">{a.brand}</span>
           <span className="num">{a.number}</span>
           {a.isOem && <Badge tone="info">Оригінал</Badge>}
-          <FitBadge fits={a.fits} />
+          <FitBadge fits={a.fits} note={a.fitNote} />
         </div>
         {!compact && (
           <div className="mt-0.5 truncate text-sm text-muted">
             {partTitle(a)}
             {pos && <span> · {pos}</span>}
+          </div>
+        )}
+        {!compact && a.variants?.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {a.variants.map((v) => (
+              <span key={v.key} title={v.label} className="rounded-md bg-paper px-2 py-0.5 text-xs text-ink ring-1 ring-line">
+                {v.text}
+              </span>
+            ))}
           </div>
         )}
       </div>
@@ -121,7 +135,27 @@ function NumberHit({ a, onOpen }: { a: ArticleCard; onOpen: (id: number) => void
   );
 }
 
-export function Results({ groups, onOpen }: { groups: ResultGroup[]; onOpen: (id: number) => void }) {
+/** Заглушка рядків, поки йде пошук */
+export function ResultsSkeleton({ rows = 6 }: { rows?: number }) {
+  return (
+    <div className="divide-y divide-line overflow-hidden rounded-xl bg-white ring-1 ring-line" aria-busy="true" aria-label="Шукаємо…">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-4">
+          <div className="space-y-2">
+            <div className="skeleton h-4" style={{ width: `${40 + ((i * 17) % 35)}%` }} />
+            <div className="skeleton h-3" style={{ width: `${55 + ((i * 11) % 30)}%` }} />
+          </div>
+          <div className="space-y-2">
+            <div className="skeleton ml-auto h-4 w-20" />
+            <div className="skeleton ml-auto h-3 w-28" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function Results({ groups, onOpen, filtered = false }: { groups: ResultGroup[]; onOpen: (id: number) => void; filtered?: boolean }) {
   const hasDemo = groups.some((g) => g.items.some((a) => a.isDemo || a.analogs?.some((x) => x.isDemo)));
   return (
     <div className="space-y-8">
@@ -136,7 +170,7 @@ export function Results({ groups, onOpen }: { groups: ResultGroup[]; onOpen: (id
           </h2>
           {g.items.length === 0 ? (
             <p className="rounded-xl bg-white px-4 py-6 text-center text-sm text-muted ring-1 ring-line">
-              Для цього типу поки немає артикулів у каталозі.
+              {filtered ? 'Під вибрані фільтри тут нічого немає.' : 'Для цього типу поки немає артикулів у каталозі.'}
             </p>
           ) : g.kind === 'byNumber' ? (
             <div className="space-y-3">

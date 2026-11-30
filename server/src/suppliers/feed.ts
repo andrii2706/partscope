@@ -82,7 +82,7 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
 
 // ---------- завантаження ----------
 
-function authHeaders(auth: FeedAuth | null): Record<string, string> {
+export function authHeaders(auth: FeedAuth | null): Record<string, string> {
   if (!auth || auth.type === 'none') return {};
   if (auth.type === 'bearer') return { Authorization: `Bearer ${auth.token}` };
   if (auth.type === 'header') return { [auth.headerName]: auth.token };
@@ -384,6 +384,8 @@ export async function applyFeedLines(
   supplierId: number,
   lines: FeedLine[],
   catalog: CatalogBuilder | null = getCatalogBuilder(),
+  /** Часткове оновлення (API за номером): прибирати застарілі пропозиції лише для цих номерів */
+  opts: { onlyNumbers?: string[] } = {},
 ): Promise<SyncResult> {
   const byNumber = new Map<string, FeedLine[]>();
   for (const l of lines) {
@@ -397,12 +399,13 @@ export async function applyFeedLines(
   // Рядки, яких немає в каталозі, але є бренд і назва — стануть новими деталями
   const toCreate = new Map<string, { line: FeedLine; nn: string }>();
   const retype = new Map<number, string>();
+  const fillAttrs = new Map<number, Record<string, string>>();
   let unmatchedCount = lines.length - [...byNumber.values()].reduce((n, l) => n + l.length, 0);
 
   for (let i = 0; i < numbers.length; i += 5000) {
     const chunk = numbers.slice(i, i + 5000);
     const found = await db
-      .select({ id: articles.id, brand: articles.brand, nn: articles.numberNormalized, partTypeId: articles.partTypeId })
+      .select({ id: articles.id, brand: articles.brand, nn: articles.numberNormalized, partTypeId: articles.partTypeId, attrs: articles.attrs })
       .from(articles)
       .where(inArray(articles.numberNormalized, chunk));
     const candidates = new Map<string, typeof found>();
@@ -429,6 +432,11 @@ export async function applyFeedLines(
         }
         // Раніше не розпізнали тип (словник поповнили) — спробуємо ще раз за назвою з прайсу
         if (catalog?.otherTypeId && art.partTypeId === catalog.otherTypeId && line.name && !retype.has(art.id)) retype.set(art.id, line.name);
+        // Параметри варіанта (шліци, ремонтний розмір…) беремо з назви, якщо в деталі їх ще немає
+        else if (catalog?.variants && line.name && Object.keys(art.attrs ?? {}).length === 0 && !fillAttrs.has(art.id)) {
+          const attrs = catalog.variants(art.partTypeId, line.name);
+          if (Object.keys(attrs).length) fillAttrs.set(art.id, attrs);
+        }
         const prev = upserts.get(art.id);
         // Кілька рядків на одну позицію — беремо дешевший
         if (!prev || line.price < prev.price)
@@ -442,10 +450,14 @@ export async function applyFeedLines(
     for (const [id, name] of retype) {
       const c = catalog.classify(name);
       if (!c.recognized) continue;
-      await db.update(articles).set({ partTypeId: c.partTypeId, side: c.side, axle: c.axle }).where(eq(articles.id, id));
+      await db
+        .update(articles)
+        .set({ partTypeId: c.partTypeId, side: c.side, axle: c.axle, attrs: c.attrs ?? {} })
+        .where(eq(articles.id, id));
       reclassified++;
     }
   }
+  for (const [id, attrs] of fillAttrs) await db.update(articles).set({ attrs }).where(eq(articles.id, id));
 
   let created = 0;
   if (catalog && toCreate.size) {
@@ -461,6 +473,7 @@ export async function applyFeedLines(
         axle: c.axle,
         isOem: isOemBrand(line.brand!),
         isDemo: false,
+        attrs: c.attrs ?? {},
         _line: line,
       };
     });
@@ -505,8 +518,21 @@ export async function applyFeedLines(
           },
         });
     }
-    // Те, чого вже немає в прайсі, прибираємо
-    await tx.delete(offers).where(and(eq(offers.supplierId, supplierId), lt(offers.updatedAt, now)));
+    // Те, чого вже немає в прайсі, прибираємо (для API — лише серед запитаних номерів)
+    if (opts.onlyNumbers) {
+      if (opts.onlyNumbers.length)
+        await tx
+          .delete(offers)
+          .where(
+            and(
+              eq(offers.supplierId, supplierId),
+              lt(offers.updatedAt, now),
+              inArray(offers.articleId, tx.select({ id: articles.id }).from(articles).where(inArray(articles.numberNormalized, opts.onlyNumbers))),
+            ),
+          );
+    } else {
+      await tx.delete(offers).where(and(eq(offers.supplierId, supplierId), lt(offers.updatedAt, now)));
+    }
   });
 
   if ((created || reclassified) && catalog) await catalog.onCreated(created);
@@ -516,6 +542,7 @@ export async function applyFeedLines(
 export async function supplierFeedConfig(db: Db, supplierId: number): Promise<FeedConfig & { id: number; name: string }> {
   const [s] = await db.select().from(suppliers).where(eq(suppliers.id, supplierId));
   if (!s) throw new Error('Постачальника не знайдено');
+  if (s.connector === 'api') throw new Error('Ціни з API оновлюються самі, коли деталь шукають за номером або відкривають');
   if (s.connector !== 'feed' || !s.feedUrl) throw new Error('Для цього постачальника не налаштовано посилання на базу');
   return {
     id: s.id,
@@ -556,23 +583,37 @@ export async function syncSupplier(db: Db, supplierId: number): Promise<SyncResu
   }
 }
 
-/** Фонове оновлення: раз на 15 хв перевіряємо, чий прайс застарів */
-export function startFeedScheduler(db: Db): NodeJS.Timeout {
-  const tick = async () => {
-    const due = await db
-      .select({ id: suppliers.id })
-      .from(suppliers)
-      .where(
-        and(
-          eq(suppliers.connector, 'feed'),
-          sql`${suppliers.feedUrl} is not null`,
-          or(isNull(suppliers.lastSyncAt), sql`${suppliers.lastSyncAt} < now() - make_interval(hours => ${suppliers.syncEveryHours})`),
-        ),
-      );
-    for (const s of due) {
-      await syncSupplier(db, s.id).catch((err: Error) => console.warn(`[feed] постачальник ${s.id}: ${err.message}`));
+/** Оновити прайси, яким уже час (за «оновлювати кожні N год» постачальника). Повертає, скільки оновлено. */
+export async function syncDueFeeds(db: Db, opts: { deadline?: number } = {}): Promise<{ synced: number; failed: number; skipped: number }> {
+  const due = await db
+    .select({ id: suppliers.id })
+    .from(suppliers)
+    .where(
+      and(
+        eq(suppliers.connector, 'feed'),
+        sql`${suppliers.feedUrl} is not null`,
+        or(isNull(suppliers.lastSyncAt), sql`${suppliers.lastSyncAt} < now() - make_interval(hours => ${suppliers.syncEveryHours})`),
+      ),
+    )
+    .orderBy(sql`${suppliers.lastSyncAt} asc nulls first`);
+  let synced = 0;
+  let failed = 0;
+  for (const [i, s] of due.entries()) {
+    // На Vercel функція має ліміт часу: решта прайсів — наступного запуску
+    if (opts.deadline && Date.now() > opts.deadline) return { synced, failed, skipped: due.length - i };
+    try {
+      await syncSupplier(db, s.id);
+      synced++;
+    } catch (err) {
+      failed++;
+      console.warn(`[feed] постачальник ${s.id}: ${(err as Error).message}`);
     }
-  };
-  void tick().catch(() => {});
-  return setInterval(() => void tick().catch(() => {}), 15 * 60_000);
+  }
+  return { synced, failed, skipped: 0 };
+}
+
+/** Фонове оновлення у звичайному процесі: раз на 15 хв перевіряємо, чий прайс застарів */
+export function startFeedScheduler(db: Db): NodeJS.Timeout {
+  void syncDueFeeds(db).catch(() => {});
+  return setInterval(() => void syncDueFeeds(db).catch(() => {}), 15 * 60_000);
 }

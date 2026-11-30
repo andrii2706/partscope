@@ -70,6 +70,8 @@ export const partAliases = pgTable(
 export const vehicleMakes = pgTable('vehicle_makes', {
   id: serial('id').primaryKey(),
   name: text('name').notNull().unique(),
+  /** Країна марки — для групування у виборі авто («Японія», «Корея»…) */
+  country: text('country'),
   /** Як марку пишуть у запитах: «бмв», «беха», «фольц»… */
   aliases: text('aliases').array().notNull().default(sql`'{}'::text[]`),
   /** World Manufacturer Identifier — перші 3 символи VIN */
@@ -131,9 +133,15 @@ export const articles = pgTable(
     /** Демонстраційні дані з seed — номери вигадані, замінюються даними провайдера */
     isDemo: boolean('is_demo').notNull().default(false),
     specs: jsonb('specs').$type<Record<string, string | number>>().notNull().default({}),
+    /**
+     * Параметри варіанта, за якими уточнює асистент пошуку (див. src/variants):
+     * { repairSize: "0.25" }, { splinesOuter: "27", absTeeth: "48" }, { discDiameter: "288" }
+     */
+    attrs: jsonb('attrs').$type<Record<string, string>>().notNull().default({}),
   },
   (t) => [
     uniqueIndex('articles_brand_number_uq').on(t.brand, t.numberNormalized),
+    index('articles_attrs_idx').using('gin', t.attrs),
     index('articles_number_idx').on(t.numberNormalized),
     index('articles_number_trgm').using('gin', t.numberNormalized.op('gin_trgm_ops')),
     index('articles_part_type_idx').on(t.partTypeId),
@@ -167,6 +175,14 @@ export const fitments = pgTable(
       .references(() => vehicleModifications.id, { onDelete: 'cascade' }),
     /** seed — демо; tecdoc — зіставлено з прив'язками TecDoc */
     source: text('source').notNull().default('seed'),
+    /**
+     * Зміни конструкції протягом випуску: деталь підходить до авто, випущених
+     * з/до місяця (РРРРММ, напр. 201506). null — без обмеження.
+     */
+    prodFrom: integer('prod_from'),
+    prodTo: integer('prod_to'),
+    /** Уточнення від постачальника/каталогу: «з шасі № …», «до VIN …» */
+    note: text('note'),
   },
   (t) => [
     primaryKey({ columns: [t.articleId, t.modificationId] }),
@@ -195,6 +211,8 @@ export const DEFAULT_NOTIFY: NotifySettings = { newBookingTelegram: true, newBoo
 
 export const stations = pgTable('stations', {
   id: serial('id').primaryKey(),
+  /** sto — СТО (записи, авто клієнтів); shop — магазин автозапчастин */
+  kind: text('kind', { enum: ['sto', 'shop'] }).notNull().default('sto'),
   name: text('name').notNull(),
   /** Адреса публічної сторінки запису: /s/<slug> */
   slug: text('slug').notNull().unique(),
@@ -216,14 +234,16 @@ export const stations = pgTable('stations', {
   telegramChatTitle: text('telegram_chat_title'),
   /** Одноразовий код для прив'язки чату: t.me/<bot>?start=<code> */
   telegramLinkCode: text('telegram_link_code').unique(),
+  /** Пробний період і оплачена підписка на пошук (бізнес-кабінет) */
+  trialUntil: timestamp('trial_until', { withTimezone: true }),
+  subscriptionUntil: timestamp('subscription_until', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
-  stationId: integer('station_id')
-    .notNull()
-    .references(() => stations.id, { onDelete: 'cascade' }),
+  /** null — приватна особа (особистий кабінет), інакше співробітник СТО/магазину */
+  stationId: integer('station_id').references(() => stations.id, { onDelete: 'cascade' }),
   email: text('email').notNull().unique(),
   name: text('name').notNull(),
   passwordHash: text('password_hash').notNull(),
@@ -246,6 +266,25 @@ export const sessions = pgTable(
 );
 
 // ===================== Постачальники й ціни =====================
+
+/** API постачальника: запит пропозицій за номером деталі */
+export interface SupplierApiConfig {
+  /** Готовий адаптер: generic-json — налаштовуваний JSON; інші додаються в src/suppliers/api/adapters */
+  adapter: string;
+  method: 'GET' | 'POST';
+  /** https://api.example.com/search?article={number}&brand={brand} */
+  url: string;
+  /** Тіло POST-запиту з {number}/{brand}, напр. {"code":"{number}"} */
+  body?: string;
+  /** Шлях до масиву позицій у відповіді: data.items (порожньо — корінь) */
+  itemsPath?: string;
+  /** Шляхи до полів у позиції */
+  fields: { brand?: string; number?: string; name?: string; price?: string; quantity?: string; delivery?: string };
+  /** Множник ціни (напр. курс валюти або націнка): 1 — як є */
+  priceFactor?: number;
+  /** Скільки хвилин тримати відповідь у кеші */
+  cacheMinutes?: number;
+}
 
 /** Як мапити колонки прайсу постачальника на наші поля */
 export interface FeedMapping {
@@ -278,7 +317,9 @@ export const suppliers = pgTable(
      * demo — дані з seed; feed — прайс/API постачальника за URL;
      * link — лише посилання «Знайти в магазині» (цін у PartScope немає, напр. Exist.ua, DOK.ua без договору)
      */
-    connector: text('connector', { enum: ['demo', 'feed', 'link'] }).notNull().default('feed'),
+    connector: text('connector', { enum: ['demo', 'feed', 'link', 'api'] }).notNull().default('feed'),
+    /** Налаштування API постачальника (запит ціни за номером), див. src/suppliers/api */
+    apiConfig: jsonb('api_config').$type<SupplierApiConfig>(),
     feedUrl: text('feed_url'),
     feedFormat: text('feed_format', { enum: ['csv', 'xlsx', 'xml', 'json'] }).notNull().default('csv'),
     /** Пошук деталі на сайті магазину: https://…{number}… ({number} — номер деталі, {brand} — бренд) */
@@ -504,6 +545,70 @@ export const tecdocLinkages = pgTable(
     yearFrom: integer('year_from'),
     yearTo: integer('year_to'),
     kw: integer('kw'),
+    /** Обмеження прив'язки за датою випуску (РРРРММ) з критеріїв TecDoc */
+    prodFrom: integer('prod_from'),
+    prodTo: integer('prod_to'),
+    note: text('note'),
   },
   (t) => [uniqueIndex('tecdoc_linkages_uq').on(t.articleId, t.targetId), index('tecdoc_linkages_article_idx').on(t.articleId)],
 );
+
+// ===================== Оплата й ліміти пошуку =====================
+
+/**
+ * Гаманець пошуків: owner = 'user:<id>' (приватна особа) або 'guest:<uuid>' (без входу).
+ * Спершу витрачаються безкоштовні пошуки, потім куплені.
+ */
+export const searchWallets = pgTable('search_wallets', {
+  owner: text('owner').primaryKey(),
+  freeUsed: integer('free_used').notNull().default(0),
+  credits: integer('credits').notNull().default(0),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Списані пошуки (і історія пошуків у кабінеті). Уточнення того самого запиту не списуються. */
+export const searchCharges = pgTable(
+  'search_charges',
+  {
+    id: serial('id').primaryKey(),
+    /** 'user:<id>' | 'guest:<uuid>' | 'station:<id>' */
+    owner: text('owner').notNull(),
+    query: text('query').notNull(),
+    queryKey: text('query_key').notNull(),
+    /** free | credit | subscription */
+    kind: text('kind', { enum: ['free', 'credit', 'subscription'] }).notNull(),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('search_charges_owner_idx').on(t.owner, t.createdAt)],
+);
+
+export const payments = pgTable(
+  'payments',
+  {
+    id: serial('id').primaryKey(),
+    ownerType: text('owner_type', { enum: ['user', 'station'] }).notNull(),
+    ownerId: integer('owner_id').notNull(),
+    /** pack15 | pack20 | subscription — див. тарифи */
+    product: text('product').notNull(),
+    title: text('title').notNull(),
+    amountUah: integer('amount_uah').notNull(),
+    /** Що дає оплата: { searches: 15 } або { days: 30 } */
+    grant: jsonb('grant').$type<{ searches?: number; days?: number }>().notNull(),
+    status: text('status', { enum: ['pending', 'paid', 'cancelled', 'failed'] }).notNull().default('pending'),
+    /** test — тестова оплата без грошей; liqpay/monobank — коли підключимо */
+    provider: text('provider').notNull(),
+    providerRef: text('provider_ref'),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+  },
+  (t) => [index('payments_owner_idx').on(t.ownerType, t.ownerId)],
+);
+
+/** Налаштування платформи (тарифи тощо), редагуються в адмінці */
+export const appSettings = pgTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

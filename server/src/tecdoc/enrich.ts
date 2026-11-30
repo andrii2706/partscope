@@ -8,6 +8,7 @@ import {
   articleCrosses,
   articles,
   fitments,
+  partTypes,
   tecdocEnrichment,
   tecdocLinkages,
   vehicleMakes,
@@ -16,7 +17,8 @@ import {
 } from '../db/schema.js';
 import { foldText, normalizeNumber } from '../search/normalize.js';
 import { isOemBrand } from '../suppliers/catalogBuilder.js';
-import { TecDocError, type TecDocArticle, type TecDocClient, type TecDocVehicle } from './client.js';
+import { fromTecDocCriteria } from '../variants/extract.js';
+import { TecDocError, type LinkageLimit, type TecDocArticle, type TecDocClient, type TecDocVehicle } from './client.js';
 
 export type EnrichStatus = 'ok' | 'not_found' | 'error';
 
@@ -177,12 +179,29 @@ export class TecDocService {
       (a) => normalizeNumber(a.number) === article.numberNormalized && brandKey(a.brand) === brandKey(article.brand),
     );
     if (!found.length) return { found: false, oem: 0, linkages: 0, created: 0, newCrosses: 0, newFitments: 0 };
+    await this.fillVariants(
+      article,
+      found.flatMap((a) => a.criteria),
+    );
     const oe = dedupe(found.flatMap((a) => a.oemNumbers.map((o) => ({ ...o, oem: true }))));
     const crossRes = await this.linkAnalogs(article, oe);
     const ids = [...new Set(found.flatMap((a) => a.linkageTargetIds))].slice(0, 300);
     const vehicles = ids.length ? await this.client.vehicles(ids) : [];
-    const newFitments = await this.saveVehicles(article.id, vehicles);
+    const limits = new Map(found.flatMap((a) => [...a.linkageLimits]));
+    const newFitments = await this.saveVehicles(article.id, vehicles, limits);
     return { found: true, oem: oe.length, linkages: vehicles.length, ...crossRes, newFitments };
+  }
+
+  /** Параметри варіанта з критеріїв TecDoc (діаметр, шліци, ABS…), якщо в деталі їх ще немає */
+  private async fillVariants(article: typeof articles.$inferSelect, criteria: Array<{ name: string; value: string }>) {
+    if (!criteria.length) return;
+    const [pt] = await this.db.select({ slug: partTypes.slug }).from(partTypes).where(eq(partTypes.id, article.partTypeId));
+    if (!pt) return;
+    const found = fromTecDocCriteria(pt.slug, criteria);
+    const merged = { ...found, ...(article.attrs ?? {}) };
+    if (Object.keys(merged).length === Object.keys(article.attrs ?? {}).length) return;
+    await this.db.update(articles).set({ attrs: merged }).where(eq(articles.id, article.id));
+    article.attrs = merged;
   }
 
   /** Оригінальна деталь: які неоригінальні артикули її замінюють */
@@ -222,6 +241,8 @@ export class TecDocService {
             name: article.name,
             side: article.side,
             axle: article.axle,
+            // аналог того самого варіанта: ті самі шліци, розмір, діаметр
+            attrs: article.attrs ?? {},
             isOem: i.oem || isOemBrand(i.brand),
             isDemo: false,
           })),
@@ -242,7 +263,7 @@ export class TecDocService {
     return { created, newCrosses: inserted.length };
   }
 
-  private async saveVehicles(articleId: number, vehicles: TecDocVehicle[]): Promise<number> {
+  private async saveVehicles(articleId: number, vehicles: TecDocVehicle[], limits = new Map<number, LinkageLimit>()): Promise<number> {
     await this.db.delete(tecdocLinkages).where(eq(tecdocLinkages.articleId, articleId));
     if (!vehicles.length) return 0;
     await this.db
@@ -257,16 +278,48 @@ export class TecDocService {
           yearFrom: v.yearFrom,
           yearTo: v.yearTo,
           kw: v.kw,
+          prodFrom: limits.get(v.targetId)?.prodFrom ?? null,
+          prodTo: limits.get(v.targetId)?.prodTo ?? null,
+          note: limits.get(v.targetId)?.note ?? null,
         })),
       )
       .onConflictDoNothing();
 
     const mods = await this.ourModifications();
-    const modIds = [...new Set(vehicles.flatMap((v) => matchModifications(v, mods)))];
-    if (!modIds.length) return 0;
+    // Модифікація → обмеження за датою (зміни конструкції посеред випуску) з прив'язки TecDoc
+    const byMod = new Map<number, LinkageLimit | null>();
+    for (const v of vehicles) {
+      for (const m of matchModifications(v, mods)) {
+        const lim = limits.get(v.targetId) ?? null;
+        const prev = byMod.get(m);
+        // Кілька прив'язок на одну нашу модифікацію — беремо найширше обмеження
+        byMod.set(
+          m,
+          prev === undefined
+            ? lim
+            : prev === null || lim === null
+              ? null
+              : {
+                  prodFrom: prev.prodFrom === null || lim.prodFrom === null ? null : Math.min(prev.prodFrom, lim.prodFrom),
+                  prodTo: prev.prodTo === null || lim.prodTo === null ? null : Math.max(prev.prodTo, lim.prodTo),
+                  note: prev.note ?? lim.note,
+                },
+        );
+      }
+    }
+    if (!byMod.size) return 0;
     const inserted = await this.db
       .insert(fitments)
-      .values(modIds.map((modificationId) => ({ articleId, modificationId, source: 'tecdoc' })))
+      .values(
+        [...byMod].map(([modificationId, lim]) => ({
+          articleId,
+          modificationId,
+          source: 'tecdoc',
+          prodFrom: lim?.prodFrom ?? null,
+          prodTo: lim?.prodTo ?? null,
+          note: lim?.note ?? null,
+        })),
+      )
       .onConflictDoNothing()
       .returning({ m: fitments.modificationId });
     return inserted.length;
@@ -325,6 +378,9 @@ export class TecDocService {
         yearFrom: tecdocLinkages.yearFrom,
         yearTo: tecdocLinkages.yearTo,
         kw: tecdocLinkages.kw,
+        prodFrom: tecdocLinkages.prodFrom,
+        prodTo: tecdocLinkages.prodTo,
+        note: tecdocLinkages.note,
       })
       .from(tecdocLinkages)
       .where(eq(tecdocLinkages.articleId, articleId))

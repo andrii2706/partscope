@@ -1,5 +1,5 @@
+import { removeUpload, saveUpload } from '../storage.js';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
@@ -7,22 +7,13 @@ import multer from 'multer';
 import { z } from 'zod';
 import { config } from '../config.js';
 import type { Db } from '../db/client.js';
-import {
-  articleCrosses,
-  articles,
-  diagramHotspots,
-  diagrams,
-  partTypes,
-  vehicleModifications,
-} from '../db/schema.js';
+import { articleCrosses, articles, diagramHotspots, diagrams, partTypes, vehicleModifications } from '../db/schema.js';
 import { normalizeNumber } from '../search/normalize.js';
 import { HttpError, parse } from './util.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 const IMAGE_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const idParam = z.object({ id: z.coerce.number().int().positive() });
-
-export const diagramsDir = () => path.join(config.uploadDir, 'diagrams');
 
 const modelLabel = sql<string | null>`(select concat_ws(' ', mk.name, md.name, md.generation)
   from vehicle_models md join vehicle_makes mk on mk.id = md.make_id
@@ -121,15 +112,15 @@ export function diagramPublicRoutes(db: Db): Router {
       modelKnown: !!modelId,
       diagrams: ds
         .map((d) => {
-        const hs = spots.filter((s) => s.diagramId === d.id).map((s) => ({ ...s, match: matchKind(s) }));
-        // Якщо точного збігу немає, підсвічуємо дзеркальну позначку (права ↔ ліва)
-        const hasExact = hs.some((h) => h.match === 'exact');
-        return {
-          ...d,
-          mirrored: !hasExact && hs.some((h) => h.match === 'mirror'),
-          hotspots: hs.map(({ match, ...h }) => ({ ...h, highlight: match === 'exact' || (!hasExact && match === 'mirror') })),
-        };
-      })
+          const hs = spots.filter((s) => s.diagramId === d.id).map((s) => ({ ...s, match: matchKind(s) }));
+          // Якщо точного збігу немає, підсвічуємо дзеркальну позначку (права ↔ ліва)
+          const hasExact = hs.some((h) => h.match === 'exact');
+          return {
+            ...d,
+            mirrored: !hasExact && hs.some((h) => h.match === 'mirror'),
+            hotspots: hs.map(({ match, ...h }) => ({ ...h, highlight: match === 'exact' || (!hasExact && match === 'mirror') })),
+          };
+        })
         // Наприклад, задній амортизатор на схемі передньої підвіски — такої схеми не показуємо
         .filter((d) => d.hotspots.some((h) => h.highlight)),
     });
@@ -181,13 +172,9 @@ export function diagramAdminRoutes(db: Db): Router {
     if (!file) throw new HttpError(400, 'Додайте зображення схеми');
     const ext = IMAGE_EXT[file.mimetype];
     if (!ext) throw new HttpError(400, 'Підтримуються PNG, JPEG, WebP');
-    mkdirSync(diagramsDir(), { recursive: true });
     const name = `${randomBytes(8).toString('hex')}.${ext}`;
-    writeFileSync(path.join(diagramsDir(), name), file.buffer);
-    const [d] = await db
-      .insert(diagrams)
-      .values({ title: body.title, modelId: body.modelId, source: body.source, imageUrl: `/uploads/diagrams/${name}` })
-      .returning();
+    const imageUrl = await saveUpload('diagrams', name, file.buffer, file.mimetype);
+    const [d] = await db.insert(diagrams).values({ title: body.title, modelId: body.modelId, source: body.source, imageUrl }).returning();
     res.status(201).json(d);
   });
 
@@ -242,13 +229,8 @@ export function diagramAdminRoutes(db: Db): Router {
     const { id } = parse(idParam, req.params);
     const [d] = await db.delete(diagrams).where(eq(diagrams.id, id)).returning();
     if (!d) throw new HttpError(404, 'Схему не знайдено');
-    if (d.imageUrl.startsWith('/uploads/diagrams/')) {
-      try {
-        unlinkSync(path.join(diagramsDir(), path.basename(d.imageUrl)));
-      } catch {
-        /* файлу вже немає */
-      }
-    }
+    // Загальні демо-схеми (/uploads/diagrams/demo-*) лежать у самому застосунку — їх не чіпаємо
+    if (!path.basename(d.imageUrl).startsWith('demo-')) await removeUpload(d.imageUrl);
     res.json({ ok: true });
   });
 

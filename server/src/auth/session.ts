@@ -11,13 +11,20 @@ const SESSION_DAYS = 30;
 
 export interface AuthInfo {
   userId: number;
-  stationId: number;
+  /** personal — приватна особа; business — співробітник СТО чи магазину */
+  kind: 'personal' | 'business';
+  /** null для приватних осіб */
+  stationId: number | null;
+  stationKind: 'sto' | 'shop' | null;
   role: 'owner' | 'staff';
   name: string;
   email: string;
-  stationName: string;
-  stationSlug: string;
+  stationName: string | null;
+  stationSlug: string | null;
 }
+
+/** Бізнес-кабінет: stationId гарантовано є */
+export type BusinessAuth = AuthInfo & { kind: 'business'; stationId: number; stationKind: 'sto' | 'shop'; stationName: string; stationSlug: string };
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -74,20 +81,31 @@ export function loadSession(db: Db) {
         email: users.email,
         stationName: stations.name,
         stationSlug: stations.slug,
+        stationKind: stations.kind,
       })
       .from(sessions)
       .innerJoin(users, eq(users.id, sessions.userId))
-      .innerJoin(stations, eq(stations.id, users.stationId))
+      .leftJoin(stations, eq(stations.id, users.stationId))
       .where(and(eq(sessions.id, sha256(token)), gt(sessions.expiresAt, new Date())));
-    req.auth = row ?? null;
+    req.auth = row ? { ...row, kind: row.stationId ? 'business' : 'personal' } : null;
     next();
   };
 }
 
-export function requireAuth(req: Request, _res: Response, next: NextFunction): void {
-  if (!req.auth) throw new HttpError(401, 'Увійдіть у кабінет СТО');
+/** Будь-який акаунт (приватний чи бізнес) */
+export function requireUser(req: Request, _res: Response, next: NextFunction): void {
+  if (!req.auth) throw new HttpError(401, 'Увійдіть у свій кабінет');
   next();
 }
+
+/** Кабінет СТО чи магазину */
+export function requireAuth(req: Request, _res: Response, next: NextFunction): void {
+  if (!req.auth) throw new HttpError(401, 'Увійдіть у кабінет СТО чи магазину');
+  if (!req.auth.stationId) throw new HttpError(403, 'Це розділ для СТО та магазинів. У вас особистий кабінет.');
+  next();
+}
+
+export const business = (req: Request): BusinessAuth => req.auth as BusinessAuth;
 
 export function requireOwner(req: Request, _res: Response, next: NextFunction): void {
   if (!req.auth) throw new HttpError(401, 'Увійдіть у кабінет СТО');

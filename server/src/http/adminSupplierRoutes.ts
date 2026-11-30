@@ -5,7 +5,7 @@ import type { Db } from '../db/client.js';
 import { offers, suppliers } from '../db/schema.js';
 import { encryptJson } from '../lib/crypto.js';
 import { assertPublicUrl, downloadFeed, FEED_FORMATS, guessMapping, parseFeed, syncSupplier, toFeedLines, type FeedAuth } from '../suppliers/feed.js';
-import { checkConnector, searchUrlSchema } from './stationRoutes.js';
+import { apiConfigSchema, apiPreviewSchema, checkConnector, previewApi, searchUrlSchema } from './stationRoutes.js';
 import { decryptJson } from '../lib/crypto.js';
 import { HttpError, parse } from './util.js';
 
@@ -20,26 +20,27 @@ const authSchema = z.discriminatedUnion('type', [
 
 const schema = z
   .object({
-  name: z.string().trim().min(2).max(120),
-  city: z.string().trim().max(80).nullable().optional(),
-  phone: z.string().trim().max(40).nullable().optional(),
-  website: z.string().trim().max(200).nullable().optional(),
-  description: z.string().trim().max(500).nullable().optional(),
-  connector: z.enum(['feed', 'link']).default('feed'),
-  feedUrl: z
-    .string()
-    .trim()
-    .max(2000)
-    .nullable()
-    .optional()
-    .transform((v) => v || null)
-    .refine((v) => !v || URL.canParse(v), 'некоректне посилання'),
-  searchUrl: searchUrlSchema,
-  feedFormat: z.enum(FEED_FORMATS).default('csv'),
-  feedMapping: z.record(z.string(), z.string()).default({}),
-  auth: authSchema.optional(),
-  defaultDeliveryDays: z.number().int().min(0).max(60).default(1),
-  syncEveryHours: z.number().int().min(1).max(168).default(6),
+    name: z.string().trim().min(2).max(120),
+    city: z.string().trim().max(80).nullable().optional(),
+    phone: z.string().trim().max(40).nullable().optional(),
+    website: z.string().trim().max(200).nullable().optional(),
+    description: z.string().trim().max(500).nullable().optional(),
+    connector: z.enum(['feed', 'link', 'api']).default('feed'),
+    apiConfig: apiConfigSchema.nullable().optional(),
+    feedUrl: z
+      .string()
+      .trim()
+      .max(2000)
+      .nullable()
+      .optional()
+      .transform((v) => v || null)
+      .refine((v) => !v || URL.canParse(v), 'некоректне посилання'),
+    searchUrl: searchUrlSchema,
+    feedFormat: z.enum(FEED_FORMATS).default('csv'),
+    feedMapping: z.record(z.string(), z.string()).default({}),
+    auth: authSchema.optional(),
+    defaultDeliveryDays: z.number().int().min(0).max(60).default(1),
+    syncEveryHours: z.number().int().min(1).max(168).default(6),
   })
   .superRefine(checkConnector);
 
@@ -56,10 +57,23 @@ export function adminSupplierRoutes(db: Db): Router {
       .from(suppliers)
       .where(eq(suppliers.kind, 'catalog'))
       .orderBy(asc(suppliers.name));
-    res.json(rows.map(({ s, offerCount }) => {
-      const { credentialsEnc, ...rest } = s;
-      return { ...rest, hasCredentials: !!credentialsEnc, offerCount };
-    }));
+    res.json(
+      rows.map(({ s, offerCount }) => {
+        const { credentialsEnc, ...rest } = s;
+        return { ...rest, hasCredentials: !!credentialsEnc, offerCount };
+      }),
+    );
+  });
+
+  r.post('/suppliers/api-preview', async (req, res) => {
+    const body = parse(apiPreviewSchema, req.body);
+    const auth = body.auth ? parse(authSchema, body.auth) : null;
+    let stored: string | null = null;
+    if (body.supplierId) {
+      const [s] = await db.select({ c: suppliers.credentialsEnc }).from(suppliers).where(eq(suppliers.id, body.supplierId));
+      stored = s?.c ?? null;
+    }
+    res.json(await previewApi(db, { ...body, auth }, stored));
   });
 
   r.post('/suppliers/preview', async (req, res) => {

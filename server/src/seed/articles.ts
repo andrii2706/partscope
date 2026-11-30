@@ -6,7 +6,11 @@
  * і застосовність. Усі позначені is_demo=true і замінюються даними провайдера
  * (TecDoc / дистриб'ютори) — див. README, розділ «Підключення даних».
  */
+import { ATTRS, PART_VARIANTS } from '../variants/definitions.js';
+import { chipLabel } from '../variants/extract.js';
+import { oemNumber } from './oemNumbers.js';
 import { DIESEL_ONLY, ENGINE_BOUND_TYPES, PETROL_ONLY, type CategorySeed, type PartTypeSeed } from './partTypes.js';
+import type { EngineInfo, OemSpec, OemStyle } from './vehicles/types.js';
 
 // ---------- детермінований генератор ----------
 
@@ -36,102 +40,23 @@ function fill(pattern: string, rand: () => number): string {
 
 // ---------- формати номерів ----------
 
-/** Головна група VAG (3 цифри посередині OEM-номера) */
-const VAG_MAIN: Record<string, string> = {
-  brakes: '698',
-  'brake-disc': '615',
-  'brake-caliper': '615',
-  suspension: '413',
-  'control-arm': '407',
-  'control-arm-bushing': '407',
-  'ball-joint': '407',
-  'wheel-bearing': '498',
-  'wheel-hub': '407',
-  'steering-knuckle': '407',
-  'stabilizer-link': '411',
-  'stabilizer-bushing': '411',
-  steering: '423',
-  transmission: '407',
-  'clutch-kit': '141',
-  'torque-converter': '323',
-  'fuel-pump': '919',
-  'ignition-leads': '998',
-  'dual-mass-flywheel': '105',
-  'clutch-release-bearing': '141',
-  'gearbox-mount': '199',
-  'engine-mount': '199',
-  engine: '109',
-  'water-pump': '121',
-  thermostat: '121',
-  'spark-plug': '905',
-  'glow-plug': '963',
-  'ignition-coil': '905',
-  'serpentine-belt': '260',
-  'belt-tensioner': '260',
-  turbocharger: '145',
-  'intercooler-hose': '145',
-  'oil-filter': '115',
-  'air-filter': '129',
-  'fuel-filter': '127',
-  cabin: '819',
-  'ac-compressor': '820',
-  cooling: '121',
-  electrics: '915',
-  headlight: '941',
-  'tail-light': '945',
-  'wiper-blades': '955',
-  'wiper-motor': '955',
-  'window-regulator': '837',
-  mirror: '857',
-  'mirror-glass': '857',
-  'parking-sensor': '919',
-  body: '807',
-  exhaust: '253',
-};
-
-/** Префікс VAG за платформою/двигуном */
-const VAG_PREFIX: Record<string, string> = {
-  PQ35: '1K0',
-  MQB: '5Q0',
-  MLB: '8K0',
-  'MLB-EVO': '8W0',
-  'EA888-G2': '06J',
-  'EA888-G3': '06L',
-  EA189: '03L',
-  EA288: '04L',
-  EA211: '04E',
-  EA111: '03C',
-  EA897: '059',
-};
-
-/** Головна група BMW (перші 2 цифри) */
-const BMW_MAIN: Record<string, string> = {
-  brakes: '34',
-  suspension: '31',
-  steering: '32',
-  transmission: '33',
-  'clutch-kit': '21',
-  'dual-mass-flywheel': '21',
-  'clutch-release-bearing': '21',
-  'gearbox-mount': '22',
-  'engine-mount': '22',
-  engine: '11',
-  'spark-plug': '12',
-  'glow-plug': '12',
-  'ignition-coil': '12',
-  'fuel-filter': '13',
-  'air-filter': '13',
-  'oil-filter': '11',
-  cabin: '64',
-  cooling: '17',
-  electrics: '61',
-  headlight: '63',
-  'tail-light': '63',
-  body: '51',
-  exhaust: '18',
-};
-
 const BRAND_PATTERN: Record<string, string> = {
+  Ashika: '50-0#-###',
+  Mando: 'MPH##',
+  'Blue Print': 'ADG0####',
+  CTR: 'CB####',
+  '555': 'SB-####',
+  'Parts-Mall': 'PBA-0##',
+  NSK: '##BWD##',
+  Koyo: 'DAC####',
+  Aisin: 'WP#-###',
+  GMB: 'GWT-##A',
+  Kolbenschmidt: '40 ### 6##',
+  Nüral: '87-####00-00',
+  Goetze: '08-#####-00',
+  NPR: '#####-###',
+  Glyco: 'H####/#',
+  King: 'MB####AM',
   Bosch: '0 986 4## ###',
   TRW: 'GDB####',
   ATE: '13.0460-####.2',
@@ -140,9 +65,9 @@ const BRAND_PATTERN: Record<string, string> = {
   Sachs: '3## ###',
   Bilstein: '22-######',
   KYB: '33####',
-  'Lesjöfors': '4######',
+  Lesjöfors: '4######',
   Monroe: 'G####',
-  'Lemförder': '##### 01',
+  Lemförder: '##### 01',
   'Febi Bilstein': '#####',
   Meyle: '100 ### ####',
   Moog: 'VO-LS-####',
@@ -265,6 +190,11 @@ const BRAND_SETS: Record<string, string[]> = {
   'belt-tensioner': ['INA', 'Gates', 'SKF'],
   'valve-cover-gasket': ['Elring', 'Victor Reinz', 'Corteco'],
   'head-gasket': ['Elring', 'Victor Reinz'],
+  piston: ['Kolbenschmidt', 'Mahle', 'Nüral'],
+  'piston-rings': ['Goetze', 'Mahle', 'NPR'],
+  'main-bearings': ['Glyco', 'King', 'Kolbenschmidt'],
+  'conrod-bearings': ['Glyco', 'King', 'Kolbenschmidt'],
+  'thrust-washers': ['Glyco', 'King', 'Kolbenschmidt'],
   'crankshaft-seal': ['Elring', 'Corteco', 'Victor Reinz'],
   turbocharger: ['Garrett', 'BorgWarner'],
   'intercooler-hose': ['Febi Bilstein', 'Meyle', 'Swag'],
@@ -300,9 +230,6 @@ const BRAND_SETS: Record<string, string[]> = {
   exhaust: ['BM Catalysts', 'Walker', 'Bosal'],
 };
 
-/** Ремінь чи ланцюг ГРМ — за двигуном */
-const BELT_ENGINES = new Set(['EA211', 'EA189', 'EA288', 'EA111']);
-
 // ---------- позиції ----------
 
 type Position = { side: 'left' | 'right' | null; axle: 'front' | 'rear' | null };
@@ -330,9 +257,12 @@ const SIDE_TXT = { left: 'ліва', right: 'права' } as const;
 
 export interface GroupDef {
   key: string;
-  style: 'vag' | 'bmw';
+  oem: OemSpec;
   modIds: number[];
-  fuel: 'petrol' | 'diesel' | 'mixed';
+  /** electric — лише електромобілі (для платформи: без вихлопу) */
+  fuel: 'petrol' | 'diesel' | 'mixed' | 'electric';
+  /** Для двигунних груп: привід ГРМ, турбіна, окремі в/в дроти */
+  engine?: EngineInfo;
 }
 
 export interface GeneratedArticle {
@@ -345,30 +275,86 @@ export interface GeneratedArticle {
   axle: Position['axle'];
   isOem: boolean;
   price: number;
+  attrs: Record<string, string>;
 }
 
 export interface GeneratedGroup {
   articles: GeneratedArticle[];
   modIds: number[];
+  /** Зміна конструкції посеред випуску: early — до точки зміни, late — після */
+  change?: 'early' | 'late';
 }
 
-function brandsFor(t: PartTypeSeed, category: CategorySeed): string[] {
-  return BRAND_SETS[t.slug] ?? BRAND_SETS[category.slug] ?? ['Febi Bilstein', 'Meyle'];
+/**
+ * Деталі, які виробники часто змінюють посеред випуску моделі
+ * (нова помпа, інший ШРКШ, радіатор, важіль…). У демо для них є ранній і пізній варіант.
+ */
+export const CHANGE_TYPES = new Set([
+  'water-pump',
+  'cv-joint-outer',
+  'cv-joint-inner',
+  'drive-shaft',
+  'radiator',
+  'thermostat',
+  'control-arm',
+  'brake-caliper',
+  'alternator',
+  'starter',
+  'headlight',
+  'engine-mount',
+  'timing-belt-kit',
+  'shock-absorber',
+]);
+
+/** Номер оновленої деталі: в оригіналу — літера ревізії (як у VAG «…253 A»), в аналогів — інший номер */
+function revisedNumber(a: GeneratedArticle): string {
+  if (a.isOem) return /[A-Z]$/.test(a.number) ? a.number.replace(/[A-Z]$/, (c) => String.fromCharCode(c.charCodeAt(0) + 1)) : `${a.number} A`;
+  const m = /(\d{2})(\D*)$/.exec(a.number);
+  if (!m) return `${a.number}-1`;
+  const n = String((Number(m[1]) + 37) % 100).padStart(2, '0');
+  return a.number.slice(0, m.index) + n + m[2];
+}
+
+/** Для типів зі змінами — додаємо пізню версію кожної групи */
+function withConstructionChanges(groups: GeneratedGroup[]): GeneratedGroup[] {
+  return groups.flatMap((g) => {
+    const slug = g.articles[0]?.partTypeSlug;
+    if (!slug || !CHANGE_TYPES.has(slug)) return [g];
+    const late: GeneratedGroup = {
+      modIds: g.modIds,
+      change: 'late',
+      articles: g.articles.map((a) => ({ ...a, key: `${a.key}|late`, number: revisedNumber(a), price: a.price * 1.06 })),
+    };
+    return [{ ...g, change: 'early' as const }, late];
+  });
+}
+
+/** Японські й корейські авто: на ринку більше азійських брендів-аналогів (Blue Print, Ashika, CTR, 555, Mando…) */
+const ASIAN_STYLES = new Set<OemStyle>(['toyota', 'nissan', 'honda', 'mazda', 'mitsubishi', 'subaru', 'suzuki', 'hyundai', 'gmdaewoo', 'ssangyong']);
+const ASIAN_SETS: Record<string, string[]> = {
+  brakes: ['Ashika', 'Mando', 'Blue Print'],
+  'shock-absorber': ['KYB', 'Mando'],
+  suspension: ['CTR', '555', 'Blue Print'],
+  steering: ['CTR', '555'],
+  filters: ['Blue Print', 'Parts-Mall', 'Ashika'],
+  'cabin-filter': ['Blue Print', 'Parts-Mall'],
+  'wheel-bearing': ['NSK', 'Koyo'],
+  'timing-belt-kit': ['Aisin', 'Gates'],
+  'timing-chain-kit': ['Aisin', 'Febi Bilstein'],
+  'water-pump': ['Aisin', 'GMB'],
+  'spark-plug': ['NGK', 'Denso'],
+  'ignition-coil': ['Denso', 'Blue Print'],
+};
+
+function brandsFor(t: PartTypeSeed, category: CategorySeed, style?: OemStyle): string[] {
+  const base = BRAND_SETS[t.slug] ?? BRAND_SETS[category.slug] ?? ['Febi Bilstein', 'Meyle'];
+  if (!style || !ASIAN_STYLES.has(style)) return base;
+  const asian = ASIAN_SETS[t.slug] ?? ASIAN_SETS[category.slug];
+  return asian ? [...new Set([...asian, ...base])] : base;
 }
 
 function patternFor(brand: string, slug: string): string {
   return PATTERN_OVERRIDE[brand]?.[slug] ?? BRAND_PATTERN[brand] ?? '#######';
-}
-
-function oemNumber(style: 'vag' | 'bmw', groupKey: string, t: PartTypeSeed, category: CategorySeed, rand: () => number): string {
-  if (style === 'vag') {
-    const prefix = VAG_PREFIX[groupKey] ?? '5Q0';
-    const main = VAG_MAIN[t.slug] ?? VAG_MAIN[category.slug] ?? '999';
-    const suffix = rand() < 0.5 ? '' : ` ${'ABCDEFGHJ'[Math.floor(rand() * 9)]}`;
-    return `${prefix} ${main} ${fill('###', rand)}${suffix}`;
-  }
-  const main = BMW_MAIN[t.slug] ?? BMW_MAIN[category.slug] ?? '51';
-  return `${main} ${fill('## # ### ###', rand)}`;
 }
 
 const BRAND_PRICE_FACTOR: Record<string, number> = {
@@ -388,11 +374,138 @@ const BRAND_PRICE_FACTOR: Record<string, number> = {
   Exide: 0.8,
 };
 
-export function generateArticles(
-  categories: CategorySeed[],
-  platformGroups: GroupDef[],
-  engineGroups: GroupDef[],
-): GeneratedGroup[] {
+// ---------- варіанти (ремонтні розміри, шліци, ABS…) ----------
+
+/** Типи, для яких на один мотор/платформу є кілька варіантів — кожен окремим набором артикулів */
+const SPLITS: Record<string, (rand: () => number, groupKey: string) => Array<Record<string, string>>> = {
+  piston: () => ['std', '0.25', '0.50'].map((v) => ({ repairSize: v })),
+  'piston-rings': () => ['std', '0.25', '0.50'].map((v) => ({ repairSize: v })),
+  'main-bearings': () => ['std', '0.25', '0.50', '0.75'].map((v) => ({ repairSize: v })),
+  'conrod-bearings': () => ['std', '0.25', '0.50', '0.75'].map((v) => ({ repairSize: v })),
+  'thrust-washers': () => ['std', '0.25'].map((v) => ({ repairSize: v })),
+  'cv-joint-outer': (r) => {
+    const sets = [
+      { splinesOuter: '27', splinesInner: '36', absTeeth: '48' },
+      { splinesOuter: '30', splinesInner: '36', absTeeth: '48' },
+      { splinesOuter: '27', splinesInner: '33', absTeeth: '0' },
+      { splinesOuter: '33', splinesInner: '30', absTeeth: '45' },
+    ];
+    const i = Math.floor(r() * sets.length);
+    return [sets[i]!, sets[(i + 1) % sets.length]!];
+  },
+  'drive-shaft': (r) =>
+    r() < 0.5
+      ? [
+          { absTeeth: '48', splinesOuter: '27' },
+          { absTeeth: '0', splinesOuter: '27' },
+        ]
+      : [
+          { absTeeth: '48', splinesOuter: '30' },
+          { absTeeth: '48', splinesOuter: '27' },
+        ],
+  'clutch-kit': () => [
+    { flywheel: 'dmf', clutchDiameter: '228' },
+    { flywheel: 'smf', clutchDiameter: '240' },
+  ],
+  'head-gasket': () => ['1', '2', '3'].map((v) => ({ gasketNotches: v })),
+  // параметри, про які асистент питає завжди, — в демо є обидва варіанти
+  'crankshaft-seal': () => [
+    { location: 'front', sealSize: '35x48x10' },
+    { location: 'rear', sealSize: '85x105x8' },
+  ],
+  'wiper-motor': () => [{ location: 'front' }, { location: 'rear' }],
+  'parking-sensor': () => [{ location: 'front' }, { location: 'rear' }],
+  muffler: () => [{ mufflerPart: 'middle' }, { mufflerPart: 'rear' }],
+  'radiator-hose': () => [{ hosePosition: 'upper' }, { hosePosition: 'lower' }],
+  'lambda-sensor': () => [{ lambdaPosition: 'before' }, { lambdaPosition: 'after' }],
+  'intercooler-hose': () => [{ hoseRoute: 'hot' }, { hoseRoute: 'cold' }],
+  'cv-boot': () => [
+    { cvBootPos: 'outer', bootSize: '22x76x95' },
+    { cvBootPos: 'inner', bootSize: '26x80x118' },
+  ],
+  'cv-joint-inner': (r) =>
+    r() < 0.5
+      ? [
+          { innerJointType: 'tripod', splinesInner: '22' },
+          { innerJointType: 'tripod', splinesInner: '25' },
+        ]
+      : [
+          { innerJointType: 'ball', splinesInner: '30' },
+          { innerJointType: 'tripod', splinesInner: '22' },
+        ],
+  'serpentine-belt': () => [
+    { withAC: 'yes', beltRibs: '6', beltLength: '1153' },
+    { withAC: 'no', beltRibs: '6', beltLength: '1050' },
+  ],
+};
+
+/** Пари для гальм, щоб колодки й диски однієї групи мали узгоджені діаметри */
+const DISC_SETS = [
+  ['280', '312'],
+  ['288', '312'],
+  ['256', '288'],
+  ['300', '330'],
+];
+
+const DEMO_TEXT: Record<string, string[]> = {
+  sealSize: ['35x48x10', '42x56x7', '85x105x8'],
+  bootSize: ['22x76x95', '24x88x105', '26x80x118'],
+  bearingSize: ['42x80x45', '45x84x39', '49x84x48'],
+  thread: ['M12x1.5', 'M14x1.5', 'M16x1.5'],
+  gearboxCode: ['09G', 'DQ250', '8HP45'],
+  turboCode: ['GTB1749V', 'BV39', 'K03'],
+};
+
+function demoValue(key: string, slug: string, rand: () => number): string | null {
+  const attr = ATTRS.get(key);
+  if (!attr) return null;
+  const pick = <T>(xs: T[]): T => xs[Math.floor(rand() * xs.length)]!;
+  if (attr.kind === 'enum') {
+    const opts = (attr.options ?? []).filter((o) => !o.anyExcept);
+    return opts.length ? pick(opts).value : null;
+  }
+  if (attr.kind === 'text') return DEMO_TEXT[key] ? pick(DEMO_TEXT[key]) : null;
+  const tv = PART_VARIANTS[slug]?.find((t) => t.attr === key);
+  const common = tv?.common ?? attr.common;
+  if (common?.length) return pick(common);
+  const [min, max] = tv?.range ?? attr.range ?? [1, 100];
+  const step = max - min > 200 ? 10 : max - min > 40 ? 5 : 1;
+  const v = min + Math.round((rand() * (max - min) * 0.6 + (max - min) * 0.2) / step) * step;
+  return attr.decimal ? String(Math.round(v * 10) / 10) : String(Math.round(v));
+}
+
+/** Набори параметрів для групи: один (звичайно) або кілька (ремонтні розміри, ШРКШ, гальма) */
+function variantSets(t: PartTypeSeed, groupKey: string, axle: 'front' | 'rear' | null): Array<Record<string, string>> {
+  const list = PART_VARIANTS[t.slug] ?? [];
+  if (list.length === 0) return [{}];
+  const rand = rng(`variants|${t.slug}|${groupKey}|${axle ?? '-'}`);
+  let sets: Array<Record<string, string>> = SPLITS[t.slug]?.(rand, groupKey) ?? [{}];
+  if (['brake-disc', 'brake-pads', 'brake-caliper'].includes(t.slug)) {
+    const discs = DISC_SETS[Math.floor(rng(`disc|${groupKey}`)() * DISC_SETS.length)]!;
+    // спереду два пакети гальм (залежно від двигуна), ззаду — один, менший
+    sets = axle === 'rear' ? [{ discDiameter: String(Number(discs[0]) - 20) }] : discs.map((d) => ({ discDiameter: d }));
+  }
+  return sets.map((base) => {
+    const out: Record<string, string> = { ...base };
+    for (const tv of list) {
+      if (out[tv.attr] !== undefined) continue;
+      const v = demoValue(tv.attr, t.slug, rand);
+      if (v !== null) out[tv.attr] = v;
+    }
+    return out;
+  });
+}
+
+function variantSuffix(base: Record<string, string>, sets: number): string {
+  if (sets < 2) return '';
+  const parts = Object.entries(base).map(([k, v]) => {
+    const a = ATTRS.get(k);
+    return a ? chipLabel(a, v) : null;
+  });
+  return parts.filter(Boolean).join(', ');
+}
+
+export function generateArticles(categories: CategorySeed[], platformGroups: GroupDef[], engineGroups: GroupDef[]): GeneratedGroup[] {
   const out: GeneratedGroup[] = [];
   for (const category of categories) {
     for (const t of category.types) {
@@ -400,57 +513,82 @@ export function generateArticles(
       let groups = engineBound ? engineGroups : platformGroups;
       if (PETROL_ONLY.has(t.slug)) groups = groups.filter((g) => g.fuel === 'petrol');
       if (DIESEL_ONLY.has(t.slug)) groups = groups.filter((g) => g.fuel === 'diesel');
-      if (t.slug === 'timing-belt-kit') groups = groups.filter((g) => BELT_ENGINES.has(g.key));
-      if (t.slug === 'timing-chain-kit') groups = groups.filter((g) => !BELT_ENGINES.has(g.key));
-      if (t.slug === 'turbocharger') groups = groups.filter((g) => g.key !== 'EA111');
+      if (t.slug === 'timing-belt-kit') groups = groups.filter((g) => g.engine?.timing === 'belt');
+      if (t.slug === 'timing-chain-kit') groups = groups.filter((g) => g.engine?.timing === 'chain');
+      if (t.slug === 'turbocharger' || t.slug === 'intercooler-hose') groups = groups.filter((g) => !g.engine || g.engine.turbo);
       // Окремі високовольтні дроти лишились лише на старих моторах з однією котушкою
-      if (t.slug === 'ignition-leads') groups = groups.filter((g) => g.key === 'EA111');
+      if (t.slug === 'ignition-leads') groups = groups.filter((g) => g.engine?.leads);
+      // Електромобілі: без вихлопної системи
+      if (category.slug === 'exhaust') groups = groups.filter((g) => g.fuel !== 'electric');
 
       for (const g of groups) {
         for (const pos of positionsFor(t)) {
-          const key = `${t.slug}|${g.key}|${pos.axle ?? '-'}|${pos.side ?? '-'}`;
-          const rand = rng(key);
-          const qualifiers = [pos.axle ? AXLE_TXT[pos.axle] : null, pos.side ? SIDE_TXT[pos.side] : null].filter(Boolean);
-          const name = qualifiers.length ? `${t.name}, ${qualifiers.join(', ')}` : t.name;
+          const sets = variantSets(t, g.key, pos.axle);
+          const splitKeys = Object.keys(
+            SPLITS[t.slug]?.(rng('k'), g.key)[0] ?? (['brake-disc', 'brake-pads', 'brake-caliper'].includes(t.slug) ? { discDiameter: '' } : {}),
+          );
+          sets.forEach((attrs, vi) => {
+            const key = `${t.slug}|${g.key}|${pos.axle ?? '-'}|${pos.side ?? '-'}${vi ? `|v${vi}` : ''}`;
+            const rand = rng(key);
+            const splitPart = Object.fromEntries(splitKeys.filter((k) => attrs[k] !== undefined).map((k) => [k, attrs[k]!]));
+            const variantText = variantSuffix(splitPart, sets.length);
+            const qualifiers = [pos.axle ? AXLE_TXT[pos.axle] : null, pos.side ? SIDE_TXT[pos.side] : null, variantText || null].filter(Boolean);
+            const name = qualifiers.length ? `${t.name}, ${qualifiers.join(', ')}` : t.name;
 
-          const articles: GeneratedArticle[] = [
-            {
-              key: `${key}|OEM`,
-              brand: g.style === 'vag' ? 'VAG' : 'BMW',
-              number: oemNumber(g.style, g.key, t, category, rand),
-              partTypeSlug: t.slug,
-              name,
-              side: pos.side,
-              axle: pos.axle,
-              isOem: true,
-              price: t.price * (1.45 + rand() * 0.3),
-            },
-          ];
+            const articles: GeneratedArticle[] = [
+              {
+                key: `${key}|OEM`,
+                brand: g.oem.brand,
+                number: oemNumber(g.oem, g.key, t.slug, category.slug, rand),
+                partTypeSlug: t.slug,
+                name,
+                side: pos.side,
+                axle: pos.axle,
+                isOem: true,
+                price: t.price * (1.45 + rand() * 0.3) * (g.oem.priceScale ?? 1),
+                attrs,
+              },
+            ];
 
-          // 2–3 aftermarket-бренди, ротація від групи
-          const brands = brandsFor(t, category);
-          const start = Math.floor(rand() * brands.length);
-          const count = Math.min(brands.length, 2 + Math.floor(rand() * 2));
-          for (let i = 0; i < count; i++) {
-            const brand = brands[(start + i) % brands.length]!;
-            articles.push({
-              key: `${key}|${brand}`,
-              brand,
-              number: fill(patternFor(brand, t.slug), rand),
-              partTypeSlug: t.slug,
-              name,
-              side: pos.side,
-              axle: pos.axle,
-              isOem: false,
-              price: t.price * (BRAND_PRICE_FACTOR[brand] ?? 0.6 + rand() * 0.4),
-            });
-          }
-          out.push({ articles, modIds: g.modIds });
+            // 2–3 aftermarket-бренди, ротація від групи
+            const brands = brandsFor(t, category, g.oem.style);
+            const start = Math.floor(rand() * brands.length);
+            const count = Math.min(brands.length, 2 + Math.floor(rand() * 2));
+            for (let i = 0; i < count; i++) {
+              const brand = brands[(start + i) % brands.length]!;
+              articles.push({
+                key: `${key}|${brand}`,
+                brand,
+                number: fill(patternFor(brand, t.slug), rand),
+                partTypeSlug: t.slug,
+                name,
+                side: pos.side,
+                axle: pos.axle,
+                isOem: false,
+                price: t.price * (BRAND_PRICE_FACTOR[brand] ?? 0.6 + rand() * 0.4) * (g.oem.priceScale ?? 1),
+                attrs,
+              });
+            }
+            out.push({ articles, modIds: g.modIds });
+          });
         }
       }
     }
   }
-  return out;
+  return withConstructionChanges(out);
+}
+
+/**
+ * Місяць зміни конструкції для модифікації: приблизно посередині випуску
+ * (рестайлінг / оновлення), детерміновано. null — випуск надто короткий.
+ */
+export function changeMonth(modId: number, slug: string, yearFrom: number, yearTo: number | null): number | null {
+  const to = yearTo ?? 2024;
+  if (to - yearFrom < 3) return null;
+  const r = rng(`change|${slug}|${modId}`);
+  const year = yearFrom + 2 + Math.floor(r() * (to - yearFrom - 2));
+  const month = 1 + Math.floor(r() * 12);
+  return year * 100 + month;
 }
 
 /** Демо-постачальники каталогу платформи (ціни згенеровані) */

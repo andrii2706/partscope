@@ -105,12 +105,16 @@ export default function SuppliersPage() {
                     )}
                   </div>
                   <div className="truncate text-xs text-muted" title={s.feedUrl ?? s.searchUrl ?? ''}>
-                    {s.connector === 'link' ? 'Кнопка «Знайти на сайті» в картці деталі' : `${s.feedFormat.toUpperCase()} · ${s.feedUrl}`}
+                    {s.connector === 'link'
+                      ? 'Кнопка «Знайти на сайті» в картці деталі'
+                      : s.connector === 'api'
+                        ? `API · ${s.apiConfig?.url ?? ''} · ціни за номером під час пошуку`
+                        : `${s.feedFormat.toUpperCase()} · ${s.feedUrl}`}
                   </div>
                   {s.connector !== 'link' && <SyncStatus s={s} />}
                 </div>
                 <div className="flex shrink-0 gap-0.5">
-                  {s.connector !== 'link' && (
+                  {s.connector === 'feed' && (
                     <IconButton label="Оновити ціни зараз" tone="accent" onClick={() => sync(s)} disabled={syncing === s.id}>
                       <RefreshIcon className={`size-4 ${syncing === s.id ? 'animate-spin' : ''}`} />
                     </IconButton>
@@ -193,10 +197,16 @@ export default function SuppliersPage() {
           key={form.s?.id ?? 'new'}
           initial={form.s}
           onPreview={api.station.previewFeed}
+          onPreviewApi={api.station.previewApi}
           onCancel={() => setForm({ open: false, s: null })}
           onSave={async (b) => {
             const saved = form.s ? await api.station.updateSupplier(form.s.id, b) : await api.station.createSupplier(b);
             setForm({ open: false, s: null });
+            if (b.connector === 'api') {
+              toast('Збережено: ціни з API з’являтимуться, коли деталь шукають за номером або відкривають');
+              load();
+              return;
+            }
             if (b.connector === 'link') {
               toast('Збережено: кнопка «Знайти на сайті» з’явиться в картках деталей');
               load();

@@ -19,34 +19,60 @@ import { buildSearchUrl, STORE_PRESETS, storeHost } from '../suppliers/stores.js
 import { visibleSupplierIds } from '../suppliers/scope.js';
 import { matchVin } from '../vin/vinService.js';
 import type { TecDocService } from '../tecdoc/enrich.js';
+import type { SupplierApiService } from '../suppliers/api/service.js';
+import { describeVariants } from '../variants/extract.js';
 import { HttpError, parse } from './util.js';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 
-export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDocService | null }): Router {
+export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDocService | null; supplierApi?: SupplierApiService | null }): Router {
   const tecdoc = opts.tecdoc ?? null;
   const r = Router();
 
   // ---------- Авто ----------
+  /** Марки з назвами для пошуку (аліаси) і кількістю поколінь моделей — для вибору авто */
   r.get('/vehicles/makes', async (_req, res) => {
-    res.json(await db.select({ id: vehicleMakes.id, name: vehicleMakes.name }).from(vehicleMakes).orderBy(asc(vehicleMakes.name)));
+    const [makes, counts] = await Promise.all([
+      db
+        .select({ id: vehicleMakes.id, name: vehicleMakes.name, country: vehicleMakes.country, aliases: vehicleMakes.aliases })
+        .from(vehicleMakes)
+        .orderBy(asc(vehicleMakes.name)),
+      db
+        .select({ makeId: vehicleModels.makeId, n: sql<number>`count(*)::int` })
+        .from(vehicleModels)
+        .groupBy(vehicleModels.makeId),
+    ]);
+    const byMake = new Map(counts.map((c) => [c.makeId, c.n]));
+    res.json(makes.map((m) => ({ ...m, modelCount: byMake.get(m.id) ?? 0 })));
   });
+
+  const modelColumns = {
+    id: vehicleModels.id,
+    makeId: vehicleModels.makeId,
+    name: vehicleModels.name,
+    generation: vehicleModels.generation,
+    yearFrom: vehicleModels.yearFrom,
+    yearTo: vehicleModels.yearTo,
+    aliases: vehicleModels.aliases,
+  };
+  // Аліас з «@» (лише разом з маркою) — службова позначка пошуку, у списку не потрібна
+  const cleanModel = <T extends { aliases: string[] }>(m: T): T => ({ ...m, aliases: m.aliases.map((a) => a.replace(/^@/, '')) });
 
   r.get('/vehicles/models', async (req, res) => {
     const { makeId } = parse(z.object({ makeId: z.coerce.number().int().positive() }), req.query);
-    res.json(
-      await db
-        .select({
-          id: vehicleModels.id,
-          name: vehicleModels.name,
-          generation: vehicleModels.generation,
-          yearFrom: vehicleModels.yearFrom,
-          yearTo: vehicleModels.yearTo,
-        })
-        .from(vehicleModels)
-        .where(eq(vehicleModels.makeId, makeId))
-        .orderBy(asc(vehicleModels.name), asc(vehicleModels.yearFrom)),
-    );
+    const rows = await db
+      .select(modelColumns)
+      .from(vehicleModels)
+      .where(eq(vehicleModels.makeId, makeId))
+      .orderBy(asc(vehicleModels.name), asc(vehicleModels.yearFrom));
+    res.json(rows.map(cleanModel));
+  });
+
+  r.get('/vehicles/models/:id', async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    const [row] = await db.select(modelColumns).from(vehicleModels).where(eq(vehicleModels.id, id));
+    if (!row) throw new HttpError(404, 'Модель не знайдено');
+    res.json(cleanModel(row));
   });
 
   r.get('/vehicles/modifications', async (req, res) => {
@@ -119,7 +145,9 @@ export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDo
         isOem: articles.isOem,
         isDemo: articles.isDemo,
         specs: articles.specs,
+        attrs: articles.attrs,
         partTypeId: articles.partTypeId,
+        partTypeSlug: partTypes.slug,
         partTypeName: partTypes.name,
       })
       .from(articles)
@@ -127,6 +155,8 @@ export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDo
       .where(eq(articles.id, id));
     if (!article) throw new HttpError(404, 'Артикул не знайдено');
     const supplierIds = await visibleSupplierIds(db, req.auth?.stationId);
+    // Свіжі ціни з API постачальників (якщо такі підключені); довго не чекаємо
+    if (opts.supplierApi && !article.isDemo) await opts.supplierApi.refresh({ number: article.number, brand: article.brand }, supplierIds);
 
     const [analogs, fits, articleOffers] = await Promise.all([
       db
@@ -145,6 +175,9 @@ export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDo
           yearFrom: vehicleModifications.yearFrom,
           yearTo: vehicleModifications.yearTo,
           source: fitments.source,
+          prodFrom: fitments.prodFrom,
+          prodTo: fitments.prodTo,
+          note: fitments.note,
         })
         .from(fitments)
         .innerJoin(vehicleModifications, eq(vehicleModifications.id, fitments.modificationId))
@@ -201,7 +234,9 @@ export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDo
       };
     }
 
-    res.json({ ...article, analogs, fitments: fits, offers: articleOffers, storeLinks, tecdoc: tecdocInfo });
+    // Параметри варіанта (шліци, ремонтний розмір…) — ті самі, що й в асистенті пошуку
+    const variants = describeVariants(article.partTypeSlug, article.attrs);
+    res.json({ ...article, variants, analogs, fitments: fits, offers: articleOffers, storeLinks, tecdoc: tecdocInfo });
   });
 
   /** Підтягнути з TecDoc аналоги й застосовність (кешується; без ключа — 404) */
@@ -262,7 +297,13 @@ export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDo
       return row ? (oem ? row.number : `${row.brand} ${row.number}`) : null;
     };
     const pick = (
-      await Promise.all([pickOne('brake-pads', true, 'VAG'), pickOne('oil-filter', false, 'Mann-Filter'), pickOne('control-arm', true, 'BMW')])
+      await Promise.all([
+        pickOne('brake-pads', true, 'VAG'),
+        pickOne('oil-filter', false, 'Mann-Filter'),
+        pickOne('control-arm', true, 'BMW'),
+        pickOne('brake-pads', true, 'Toyota'),
+        pickOne('stabilizer-link', true, 'Hyundai/Kia'),
+      ])
     ).filter((x): x is string => !!x);
     res.json({
       folk: [
@@ -272,6 +313,9 @@ export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDo
         'пильник шруса',
         'колодки на гольф 7',
         'стійка стабілізатора передня ліва',
+        'граната на ланос',
+        'амортизатори камрі 50',
+        'ремінь грм логан',
         'дворники',
         'кишка інтеркулера',
       ],

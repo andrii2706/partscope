@@ -13,7 +13,7 @@ import { HttpError, parse } from './util.js';
 export function notifyRoutes(db: Db, notifier: Notifier): Router {
   const r = Router();
   r.use(requireAuth);
-  const sid = (req: Express.Request) => req.auth!.stationId;
+  const sid = (req: Express.Request) => req.auth!.stationId!;
 
   async function station(id: number) {
     const [s] = await db.select().from(stations).where(eq(stations.id, id));
@@ -58,14 +58,22 @@ export function notifyRoutes(db: Db, notifier: Notifier): Router {
       req.body,
     );
     if (body.newBookingSms && !body.smsPhone) throw new HttpError(400, 'Вкажіть телефон для SMS або вимкніть SMS про нові записи');
-    await db.update(stations).set({ notify: body }).where(eq(stations.id, sid(req)));
+    await db
+      .update(stations)
+      .set({ notify: body })
+      .where(eq(stations.id, sid(req)));
     res.json(await state(sid(req)));
   });
 
   /** Посилання для прив'язки Telegram-чату: t.me/<bot>?start=<code> */
   r.post('/telegram/link', requireOwner, async (req, res) => {
-    const code = newSessionToken().token.replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
-    await db.update(stations).set({ telegramLinkCode: code }).where(eq(stations.id, sid(req)));
+    const code = newSessionToken()
+      .token.replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 24);
+    await db
+      .update(stations)
+      .set({ telegramLinkCode: code })
+      .where(eq(stations.id, sid(req)));
     if (notifier.modes.telegram === 'mock') return res.json({ mode: 'mock', code, url: null });
     if (!notifier.botUsername) throw new HttpError(503, 'Telegram-бот недоступний: перевірте TELEGRAM_BOT_TOKEN на сервері');
     res.json({ mode: 'live', code, url: `https://t.me/${notifier.botUsername}?start=${code}` });
@@ -83,7 +91,10 @@ export function notifyRoutes(db: Db, notifier: Notifier): Router {
   });
 
   r.delete('/telegram', requireOwner, async (req, res) => {
-    await db.update(stations).set({ telegramChatId: null, telegramChatTitle: null, telegramLinkCode: null }).where(eq(stations.id, sid(req)));
+    await db
+      .update(stations)
+      .set({ telegramChatId: null, telegramChatTitle: null, telegramLinkCode: null })
+      .where(eq(stations.id, sid(req)));
     res.json(await state(sid(req)));
   });
 
@@ -94,7 +105,10 @@ export function notifyRoutes(db: Db, notifier: Notifier): Router {
   });
 
   r.get('/log', async (req, res) => {
-    const q = parse(z.object({ before: z.coerce.number().int().positive().optional(), limit: z.coerce.number().int().min(1).max(100).default(30) }), req.query);
+    const q = parse(
+      z.object({ before: z.coerce.number().int().positive().optional(), limit: z.coerce.number().int().min(1).max(100).default(30) }),
+      req.query,
+    );
     const rows = await db
       .select({ n: notifications, bookingStatus: bookings.status })
       .from(notifications)

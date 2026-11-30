@@ -1,81 +1,25 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
-import { years } from '../lib/format';
 import { useVehicle } from '../lib/vehicle';
-import type { Make, Model, Modification, VinMatch } from '../types';
+import type { VinMatch } from '../types';
+import { VehicleCascade } from './VehicleCascade';
 import { Button, ErrorNote, Modal, Spinner } from './ui';
-
-const FUEL: Record<Modification['fuel'], string> = {
-  petrol: 'бензин',
-  diesel: 'дизель',
-  hybrid: 'гібрид',
-  electric: 'електро',
-};
-
-function ModList({ mods, onPick }: { mods: Modification[]; onPick: (id: number) => void }) {
-  return (
-    <ul className="divide-y divide-line overflow-hidden rounded-xl bg-white ring-1 ring-line">
-      {mods.map((m) => (
-        <li key={m.id}>
-          <button onClick={() => onPick(m.id)} className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-accent-soft">
-            <span className="font-medium">{m.name}</span>
-            <span className="text-xs text-muted">
-              {m.engineFamily} · {FUEL[m.fuel]} · {years(m.yearFrom, m.yearTo)}
-            </span>
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 export function VehiclePicker() {
   const { pickerOpen, closePicker, setModificationId, modelHint } = useVehicle();
-  const [tab, setTab] = useState<'vin' | 'manual'>('vin');
+  const [tab, setTab] = useState<'vin' | 'manual'>('manual');
 
   const [vin, setVin] = useState('');
   const [vinResult, setVinResult] = useState<VinMatch | null>(null);
   const [vinLoading, setVinLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [makes, setMakes] = useState<Make[]>([]);
-  const [makeId, setMakeId] = useState<number | null>(null);
-  const [models, setModels] = useState<Model[]>([]);
-  const [modelId, setModelId] = useState<number | null>(null);
-  const [mods, setMods] = useState<Modification[]>([]);
-
   useEffect(() => {
     if (!pickerOpen) return;
     setError(null);
     setVinResult(null);
-    if (modelHint) {
-      setTab('manual');
-      setModelId(modelHint);
-    }
-    if (makes.length === 0)
-      api
-        .makes()
-        .then(setMakes)
-        .catch((e: ApiError) => setError(e.message));
-  }, [pickerOpen, modelHint, makes.length]);
-
-  useEffect(() => {
-    setModels([]);
-    if (makeId)
-      api
-        .models(makeId)
-        .then(setModels)
-        .catch((e: ApiError) => setError(e.message));
-  }, [makeId]);
-
-  useEffect(() => {
-    setMods([]);
-    if (modelId)
-      api
-        .modifications(modelId)
-        .then(setMods)
-        .catch((e: ApiError) => setError(e.message));
-  }, [modelId]);
+    if (modelHint) setTab('manual');
+  }, [pickerOpen, modelHint]);
 
   const pick = (id: number) => {
     setModificationId(id);
@@ -98,9 +42,9 @@ export function VehiclePicker() {
   };
 
   return (
-    <Modal open={pickerOpen} onClose={closePicker} title="Ваше авто">
+    <Modal open={pickerOpen} onClose={closePicker} title="Ваше авто" wide>
       <div className="mb-4 inline-flex rounded-lg bg-stone-200/70 p-1 text-sm">
-        {(['vin', 'manual'] as const).map((t) => (
+        {(['manual', 'vin'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -158,43 +102,13 @@ export function VehiclePicker() {
               )}
             </div>
           )}
-          <p className="text-xs text-muted">Для авто з ринку США дані уточнюються через базу NHTSA. Європейські VIN розшифровуються частково.</p>
+          <p className="text-xs text-muted">
+            Марку визначаємо за першими символами VIN; для авто з ринку США модель і двигун уточнюються через базу NHTSA.
+          </p>
         </div>
       ) : (
-        <div className="space-y-4">
-          {!modelHint && (
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                className="h-10 rounded-lg bg-white px-3 ring-1 ring-line"
-                value={makeId ?? ''}
-                onChange={(e) => {
-                  setMakeId(Number(e.target.value) || null);
-                  setModelId(null);
-                }}
-              >
-                <option value="">Марка</option>
-                {makes.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                className="h-10 rounded-lg bg-white px-3 ring-1 ring-line disabled:opacity-50"
-                value={modelId ?? ''}
-                disabled={!makeId}
-                onChange={(e) => setModelId(Number(e.target.value) || null)}
-              >
-                <option value="">Модель</option>
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} {m.generation} ({years(m.yearFrom, m.yearTo)})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          {mods.length > 0 && <ModList mods={mods} onPick={pick} />}
+        <div className="min-h-[22rem]">
+          <VehicleCascade key={modelHint ?? 'new'} initialModelId={modelHint} autoOpen onChange={(id) => id && pick(id)} />
         </div>
       )}
     </Modal>

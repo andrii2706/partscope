@@ -1,3 +1,4 @@
+import { background } from '../runtime.js';
 import { eq } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -65,7 +66,10 @@ export function publicRoutes(db: Db, notifier: Notifier | null = null): Router {
         date,
         time: z.string().regex(/^\d{2}:\d{2}$/),
         clientName: z.string().trim().min(2, 'вкажіть ім’я').max(80),
-        clientPhone: z.string().trim().regex(/^[+\d][\d\s()-]{8,19}$/, 'вкажіть телефон, напр. +380 67 123 45 67'),
+        clientPhone: z
+          .string()
+          .trim()
+          .regex(/^[+\d][\d\s()-]{8,19}$/, 'вкажіть телефон, напр. +380 67 123 45 67'),
         carText: z.string().trim().min(2, 'вкажіть авто').max(120),
         comment: z.string().trim().max(1000).optional(),
       }),
@@ -92,7 +96,7 @@ export function publicRoutes(db: Db, notifier: Notifier | null = null): Router {
         },
         { enforceCapacity: true },
       );
-      if (notifier) void notifier.bookingCreated(b.id);
+      if (notifier) background(notifier.bookingCreated(b.id), 'сповіщення');
       res.status(201).json({ id: b.id, startAt: b.startAt, status: b.status });
     } catch (err) {
       if (err instanceof SlotTakenError) throw new HttpError(409, err.message);

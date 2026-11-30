@@ -9,6 +9,8 @@ function isNumberFragment(token: string): boolean {
   if (!t) return false;
   // Окремий рік («2015») — це рік випуску, а не шматок номера
   if (/^(19|20)\d\d$/.test(t)) return false;
+  // Об'єм двигуна («1.6», «2,0») — не шматок номера: «пежо 308 1.6 hdi»
+  if (/^\d[.,]\d$/.test(t)) return false;
   // Лише латиниця/цифри/кириличні двійники та розділювачі номерів
   if (!/^[0-9A-Za-zАВЕЄКМНІЇОРСТХУавеєкмніїорстху.\-/]+$/.test(t)) return false;
   if (/[0-9]/.test(t)) return true;

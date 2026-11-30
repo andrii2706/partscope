@@ -1,3 +1,5 @@
+import { background } from '../runtime.js';
+import { adapterFor } from '../suppliers/api/adapters.js';
 import { and, asc, desc, eq, gte, ilike, lt, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -5,20 +7,11 @@ import { requireAuth, requireOwner } from '../auth/session.js';
 import { createBookingSafely, slotsForDay, SlotTakenError, stationToday } from '../booking/slots.js';
 import type { Db } from '../db/client.js';
 import { bookings, cars, offers, stations, stationSuppliers, suppliers, users } from '../db/schema.js';
-import { encryptJson, hashPassword } from '../lib/crypto.js';
+import { decryptJson, encryptJson, hashPassword } from '../lib/crypto.js';
 import { setBookingStatus, type Notifier } from '../notify/notifier.js';
 import { validateSearchUrl } from '../suppliers/stores.js';
 import { addDays, zonedToUtc } from '../lib/time.js';
-import {
-  assertPublicUrl,
-  downloadFeed,
-  FEED_FORMATS,
-  guessMapping,
-  parseFeed,
-  syncSupplier,
-  toFeedLines,
-  type FeedAuth,
-} from '../suppliers/feed.js';
+import { assertPublicUrl, downloadFeed, FEED_FORMATS, guessMapping, parseFeed, syncSupplier, toFeedLines, type FeedAuth } from '../suppliers/feed.js';
 import { HttpError, parse } from './util.js';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
@@ -28,7 +21,10 @@ const phone = z.string().trim().min(5, 'вкажіть телефон').max(40);
 
 const workHoursSchema = z.record(
   z.enum(['1', '2', '3', '4', '5', '6', '7']),
-  z.object({ open: time, close: time }).refine((h) => h.open < h.close, 'час відкриття має бути раніше закриття').nullable(),
+  z
+    .object({ open: time, close: time })
+    .refine((h) => h.open < h.close, 'час відкриття має бути раніше закриття')
+    .nullable(),
 );
 
 const carSchema = z.object({
@@ -76,34 +72,88 @@ export const searchUrlSchema = z
     if (err) ctx.addIssue({ code: 'custom', message: err });
   });
 
-/** feed — потрібне посилання на прайс; link — лише посилання на пошук у магазині */
-export function checkConnector(b: { connector: 'feed' | 'link'; feedUrl?: string | null; searchUrl?: string | null }, ctx: z.RefinementCtx) {
-  if (b.connector === 'feed' && !b.feedUrl) ctx.addIssue({ code: 'custom', path: ['feedUrl'], message: 'вкажіть посилання на прайс' });
-  if (b.connector === 'link' && !b.searchUrl) ctx.addIssue({ code: 'custom', path: ['searchUrl'], message: 'вкажіть шаблон пошуку на сайті' });
-}
-
-const supplierSchema = z
-  .object({
-  name: z.string().trim().min(2, 'вкажіть назву').max(120),
-  city: z.string().trim().max(80).optional().nullable(),
-  phone: z.string().trim().max(40).optional().nullable(),
-  website: z.string().trim().max(200).optional().nullable(),
-  connector: z.enum(['feed', 'link']).default('feed'),
-  feedUrl: z
+/** API постачальника: запит ціни за номером ({number}, {brand}) і де в JSON-відповіді потрібні поля */
+const fieldPath = z.string().trim().max(120).optional().transform((v) => v || undefined);
+export const apiConfigSchema = z.object({
+  adapter: z.string().regex(/^[a-z0-9-]{2,40}$/).default('generic-json'),
+  method: z.enum(['GET', 'POST']).default('GET'),
+  url: z
     .string()
     .trim()
     .max(2000)
-    .nullable()
-    .optional()
-    .transform((v) => v || null)
-    .refine((v) => !v || URL.canParse(v), 'некоректне посилання'),
-  searchUrl: searchUrlSchema,
-  feedFormat: z.enum(FEED_FORMATS).default('csv'),
-  feedMapping: mappingSchema.default({}),
-  /** Не передано — лишити збережені дані доступу */
-  auth: authSchema.optional(),
-  defaultDeliveryDays: z.number().int().min(0).max(60).default(1),
-  syncEveryHours: z.number().int().min(1).max(168).default(6),
+    .refine((v) => URL.canParse(v.replaceAll('{number}', 'X').replaceAll('{brand}', 'X')), 'некоректна адреса API')
+    .refine((v) => v.startsWith('https://') || v.startsWith('http://'), 'адреса має починатися з https://'),
+  body: z.string().max(4000).optional().nullable().transform((v) => v || undefined),
+  itemsPath: fieldPath,
+  fields: z.object({ brand: fieldPath, number: fieldPath, name: fieldPath, price: fieldPath, quantity: fieldPath, delivery: fieldPath }),
+  priceFactor: z.number().positive().max(1000).optional(),
+  cacheMinutes: z.number().int().min(0).max(1440).optional(),
+});
+
+/** feed — потрібне посилання на прайс; link — лише посилання на пошук у магазині; api — налаштування запиту */
+export function checkConnector(
+  b: { connector: 'feed' | 'link' | 'api'; feedUrl?: string | null; searchUrl?: string | null; apiConfig?: z.infer<typeof apiConfigSchema> | null },
+  ctx: z.RefinementCtx,
+) {
+  if (b.connector === 'feed' && !b.feedUrl) ctx.addIssue({ code: 'custom', path: ['feedUrl'], message: 'вкажіть посилання на прайс' });
+  if (b.connector === 'link' && !b.searchUrl) ctx.addIssue({ code: 'custom', path: ['searchUrl'], message: 'вкажіть шаблон пошуку на сайті' });
+  if (b.connector === 'api') {
+    if (!b.apiConfig) ctx.addIssue({ code: 'custom', path: ['apiConfig'], message: 'налаштуйте API' });
+    else {
+      if (b.apiConfig.method === 'GET' && !b.apiConfig.url.includes('{number}'))
+        ctx.addIssue({ code: 'custom', path: ['apiConfig', 'url'], message: 'у GET-адресі має бути {number}' });
+      if (!b.apiConfig.fields.number || !b.apiConfig.fields.price)
+        ctx.addIssue({ code: 'custom', path: ['apiConfig', 'fields'], message: 'вкажіть, де у відповіді номер і ціна' });
+    }
+  }
+}
+
+/** Перевірка API: запит за зразковим номером, показати відповідь і розібрані позиції */
+export async function previewApi(
+  db: Db,
+  body: { apiConfig: z.infer<typeof apiConfigSchema>; auth?: FeedAuth | null; sampleNumber: string; sampleBrand?: string | null },
+  storedCredentials: string | null | undefined,
+) {
+  const auth = body.auth ?? decryptJson<FeedAuth>(storedCredentials);
+  try {
+    const r = await adapterFor(body.apiConfig.adapter).query(body.apiConfig, auth, { number: body.sampleNumber, brand: body.sampleBrand }, 1);
+    return { itemsFound: r.itemsFound, lines: r.lines.slice(0, 10), rawSample: r.rawSample };
+  } catch (err) {
+    throw new HttpError(400, (err as Error).message);
+  }
+}
+
+export const apiPreviewSchema = z.object({
+  supplierId: z.number().int().positive().optional(),
+  apiConfig: apiConfigSchema,
+  auth: z.any().optional(),
+  sampleNumber: z.string().trim().min(3, 'вкажіть номер для перевірки').max(60),
+  sampleBrand: z.string().trim().max(60).optional().nullable(),
+});
+
+const supplierSchema = z
+  .object({
+    name: z.string().trim().min(2, 'вкажіть назву').max(120),
+    city: z.string().trim().max(80).optional().nullable(),
+    phone: z.string().trim().max(40).optional().nullable(),
+    website: z.string().trim().max(200).optional().nullable(),
+    connector: z.enum(['feed', 'link', 'api']).default('feed'),
+    apiConfig: apiConfigSchema.nullable().optional(),
+    feedUrl: z
+      .string()
+      .trim()
+      .max(2000)
+      .nullable()
+      .optional()
+      .transform((v) => v || null)
+      .refine((v) => !v || URL.canParse(v), 'некоректне посилання'),
+    searchUrl: searchUrlSchema,
+    feedFormat: z.enum(FEED_FORMATS).default('csv'),
+    feedMapping: mappingSchema.default({}),
+    /** Не передано — лишити збережені дані доступу */
+    auth: authSchema.optional(),
+    defaultDeliveryDays: z.number().int().min(0).max(60).default(1),
+    syncEveryHours: z.number().int().min(1).max(168).default(6),
   })
   .superRefine(checkConnector);
 
@@ -116,12 +166,15 @@ function publicSupplier(s: typeof suppliers.$inferSelect) {
 export function stationRoutes(db: Db, notifier: Notifier | null = null): Router {
   const r = Router();
   r.use(requireAuth);
-  const sid = (req: Express.Request) => req.auth!.stationId;
+  const sid = (req: Express.Request) => req.auth!.stationId!;
 
   // ===================== СТО =====================
 
   r.get('/', async (req, res) => {
-    const [station] = await db.select().from(stations).where(eq(stations.id, sid(req)));
+    const [station] = await db
+      .select()
+      .from(stations)
+      .where(eq(stations.id, sid(req)));
     const { telegramLinkCode, ...rest } = station!;
     res.json(rest);
   });
@@ -134,14 +187,21 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
         address: z.string().trim().max(200).nullable().optional(),
         phone: z.string().trim().max(40).nullable().optional(),
         workHours: workHoursSchema,
-        slotMinutes: z.number().int().refine((v) => [15, 30, 45, 60, 90, 120].includes(v), 'тривалість: 15–120 хв'),
+        slotMinutes: z
+          .number()
+          .int()
+          .refine((v) => [15, 30, 45, 60, 90, 120].includes(v), 'тривалість: 15–120 хв'),
         bays: z.number().int().min(1).max(50),
         bookingDaysAhead: z.number().int().min(1).max(90),
         onlineBooking: z.boolean(),
       }),
       req.body,
     );
-    const [station] = await db.update(stations).set(body).where(eq(stations.id, sid(req))).returning();
+    const [station] = await db
+      .update(stations)
+      .set(body)
+      .where(eq(stations.id, sid(req)))
+      .returning();
     const { telegramLinkCode, ...rest } = station!;
     res.json(rest);
   });
@@ -215,7 +275,9 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
         ownerPhone: cars.ownerPhone,
         modificationId: cars.modificationId,
         catalogLabel: carLabel,
-        nextBooking: sql<string | null>`(select min(b.start_at) from bookings b where b.car_id = "cars"."id" and b.start_at > now() and b.status <> 'cancelled')`,
+        nextBooking: sql<
+          string | null
+        >`(select min(b.start_at) from bookings b where b.car_id = "cars"."id" and b.start_at > now() and b.status <> 'cancelled')`,
       })
       .from(cars)
       .where(and(...conds))
@@ -241,21 +303,31 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
 
   r.post('/cars', async (req, res) => {
     const body = parse(carSchema, req.body);
-    const [car] = await db.insert(cars).values({ ...body, stationId: sid(req) }).returning();
+    const [car] = await db
+      .insert(cars)
+      .values({ ...body, stationId: sid(req) })
+      .returning();
     res.status(201).json(car);
   });
 
   r.put('/cars/:id', async (req, res) => {
     const { id } = parse(idParam, req.params);
     const body = parse(carSchema, req.body);
-    const [car] = await db.update(cars).set(body).where(and(eq(cars.id, id), eq(cars.stationId, sid(req)))).returning();
+    const [car] = await db
+      .update(cars)
+      .set(body)
+      .where(and(eq(cars.id, id), eq(cars.stationId, sid(req))))
+      .returning();
     if (!car) throw new HttpError(404, 'Авто не знайдено');
     res.json(car);
   });
 
   r.delete('/cars/:id', async (req, res) => {
     const { id } = parse(idParam, req.params);
-    const deleted = await db.delete(cars).where(and(eq(cars.id, id), eq(cars.stationId, sid(req)))).returning({ id: cars.id });
+    const deleted = await db
+      .delete(cars)
+      .where(and(eq(cars.id, id), eq(cars.stationId, sid(req))))
+      .returning({ id: cars.id });
     if (!deleted.length) throw new HttpError(404, 'Авто не знайдено');
     res.json({ ok: true });
   });
@@ -263,7 +335,10 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
   // ===================== Записи =====================
 
   async function loadStation(req: Express.Request) {
-    const [station] = await db.select().from(stations).where(eq(stations.id, sid(req)));
+    const [station] = await db
+      .select()
+      .from(stations)
+      .where(eq(stations.id, sid(req)));
     return station!;
   }
 
@@ -314,7 +389,10 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
       req.body,
     );
     if (body.carId) {
-      const [car] = await db.select({ id: cars.id }).from(cars).where(and(eq(cars.id, body.carId), eq(cars.stationId, station.id)));
+      const [car] = await db
+        .select({ id: cars.id })
+        .from(cars)
+        .where(and(eq(cars.id, body.carId), eq(cars.stationId, station.id)));
       if (!car) throw new HttpError(400, 'Авто не знайдено');
     }
     const startAt = zonedToUtc(body.date, body.time, station.timezone);
@@ -337,7 +415,7 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
         { enforceCapacity: !body.allowOverbook },
       );
       // Клієнту — SMS «вас записано» (якщо СТО увімкнуло SMS клієнтам)
-      if (notifier) void notifier.bookingStatusChanged(booking.id, 'confirmed');
+      if (notifier) background(notifier.bookingStatusChanged(booking.id, 'confirmed'), 'сповіщення');
       res.status(201).json(booking);
     } catch (err) {
       if (err instanceof SlotTakenError) throw new HttpError(409, 'На цей час усі пости зайняті. Оберіть інший час або позначте «понад ліміт».');
@@ -363,7 +441,10 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
   /** Створити картку авто із запису клієнта (онлайн-запис → база авто) */
   r.post('/bookings/:id/create-car', async (req, res) => {
     const { id } = parse(idParam, req.params);
-    const [b] = await db.select().from(bookings).where(and(eq(bookings.id, id), eq(bookings.stationId, sid(req))));
+    const [b] = await db
+      .select()
+      .from(bookings)
+      .where(and(eq(bookings.id, id), eq(bookings.stationId, sid(req))));
     if (!b) throw new HttpError(404, 'Запис не знайдено');
     if (b.carId) throw new HttpError(400, 'Запис уже прив’язаний до авто');
     const car = await db.transaction(async (tx) => {
@@ -409,6 +490,20 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
       .values({ stationId: sid(req), supplierId: id, enabled })
       .onConflictDoUpdate({ target: [stationSuppliers.stationId, stationSuppliers.supplierId], set: { enabled } });
     res.json({ ok: true });
+  });
+
+  r.post('/suppliers/api-preview', async (req, res) => {
+    const body = parse(apiPreviewSchema, req.body);
+    const auth = body.auth ? parse(authSchema, body.auth) : null;
+    let stored: string | null = null;
+    if (body.supplierId) {
+      const [s] = await db
+        .select({ c: suppliers.credentialsEnc })
+        .from(suppliers)
+        .where(and(eq(suppliers.id, body.supplierId), eq(suppliers.stationId, sid(req))));
+      stored = s?.c ?? null;
+    }
+    res.json(await previewApi(db, { ...body, auth }, stored));
   });
 
   /** Перевірка підключення: завантажити базу постачальника й показати перші рядки та колонки */
@@ -514,5 +609,3 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
 
   return r;
 }
-
-
