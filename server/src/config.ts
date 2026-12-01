@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'node:url';
 
@@ -7,8 +9,42 @@ export const DEFAULT_DATABASE_URL = 'postgresql://partscope:partscope@localhost:
 // інакше тихо перебиває налаштування PartScope.
 const systemDatabaseUrl = process.env.DATABASE_URL;
 // «--env=.env.vercel» — команди бази (migrate, seed) для продакшен-бази без правки server/.env
-const envFile = process.argv.find((a) => a.startsWith('--env='))?.slice('--env='.length) || '.env';
-const fileDatabaseUrl = dotenv.config({ path: envFile, override: true, quiet: true }).parsed?.DATABASE_URL;
+const envArg = process.argv.find((a) => a.startsWith('--env='))?.slice('--env='.length);
+const envFile = envArg ? findEnvFile(envArg) : '.env';
+const fileDatabaseUrl = loadEnvFile(envFile)?.DATABASE_URL;
+if (envArg && !fileDatabaseUrl) {
+  // Явно просили іншу базу (напр. продакшен на Vercel) — не можна тихо піти в локальну
+  console.error(
+    `\n✖ У файлі ${envArg} немає рядка DATABASE_URL=… (шукали в ${process.cwd()} і в корені проєкту).\n` +
+      `  Створіть server/${envArg} з одним рядком: DATABASE_URL=postgresql://…\n` +
+      '  У Windows перевірте, що файл не збережено як «.env.vercel.txt» (Блокнот додає .txt — у «Зберегти як» оберіть «Усі файли»).\n',
+  );
+  process.exit(1);
+}
+
+/**
+ * Як dotenv.config з override, але читає й UTF-16: PowerShell 5 («echo … > файл», Out-File) пише саме так,
+ * і звичайний dotenv такий файл мовчки не бачить.
+ */
+function loadEnvFile(file: string): Record<string, string> | null {
+  if (!existsSync(file)) return null;
+  const buf = readFileSync(file);
+  const text =
+    buf[0] === 0xff && buf[1] === 0xfe
+      ? buf.subarray(2).toString('utf16le')
+      : buf[0] === 0xfe && buf[1] === 0xff
+        ? Buffer.from(buf.subarray(2)).swap16().toString('utf16le')
+        : buf.toString('utf8').replace(/^\uFEFF/, '');
+  const parsed = dotenv.parse(text);
+  for (const [k, v] of Object.entries(parsed)) process.env[k] = v;
+  return parsed;
+}
+
+/** server/<файл>, або корінь проєкту, або той самий файл з .txt (Блокнот у Windows) */
+function findEnvFile(name: string): string {
+  const candidates = [name, path.join('..', name), `${name}.txt`, path.join('..', `${name}.txt`)];
+  return candidates.find((f) => existsSync(f)) ?? name;
+}
 
 function int(value: string | undefined, fallback: number): number {
   const n = Number(value);
@@ -22,7 +58,7 @@ export const config = {
   // POSTGRES_URL — так змінну називають деякі інтеграції Vercel (Supabase, Neon)
   databaseUrl: process.env.DATABASE_URL || process.env.POSTGRES_URL || DEFAULT_DATABASE_URL,
   databaseUrlSource: fileDatabaseUrl
-    ? `server/${envFile.replace(/^\.\//, '')}`
+    ? path.relative(path.resolve('..'), path.resolve(envFile)).replace(/\\/g, '/')
     : systemDatabaseUrl
       ? 'змінна середовища DATABASE_URL'
       : 'стандартна адреса (немає server/.env)',
