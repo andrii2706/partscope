@@ -3,6 +3,13 @@
  * Сервер може працювати в UTC, а записи — за київським часом (з переходами на літній час).
  */
 
+export const MS_PER_DAY = 86_400_000;
+
+/** Момент через `days` днів від зараз */
+export function daysFromNow(days: number): Date {
+  return new Date(Date.now() + days * MS_PER_DAY);
+}
+
 function offsetMinutes(utc: Date, timeZone: string): number {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,

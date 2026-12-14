@@ -3,6 +3,12 @@ import { foldText, looksLikePartNumber, normalizeNumber } from './normalize.js';
 export type Side = 'left' | 'right';
 export type Axle = 'front' | 'rear';
 
+/** Де стоїть деталь; null — не вказано чи деталь без сторони / осі */
+export interface PartPosition {
+  side: Side | null;
+  axle: Axle | null;
+}
+
 /** Фрагмент номера: «38137», «01», «HU», «6002», «z», «8K0-407-151». */
 function isNumberFragment(token: string): boolean {
   const t = token.trim();

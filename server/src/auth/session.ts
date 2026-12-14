@@ -1,21 +1,22 @@
 import { and, eq, gt, lt } from 'drizzle-orm';
-import type { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { config } from '../config.js';
 import type { Db } from '../db/client.js';
-import { sessions, stations, users } from '../db/schema.js';
+import { sessions, stations, users, type StationKind } from '../db/schema.js';
 import { HttpError } from '../http/util.js';
 import { newSessionToken, sha256 } from '../lib/crypto.js';
+import { daysFromNow } from '../lib/time.js';
 
 export const SESSION_COOKIE = 'ps_session';
 const SESSION_DAYS = 30;
 
 export interface AuthInfo {
   userId: number;
-  /** personal — приватна особа; business — співробітник СТО чи магазину */
+  /** personal — приватна особа; business — співробітник СТО чи постачальника */
   kind: 'personal' | 'business';
   /** null для приватних осіб */
   stationId: number | null;
-  stationKind: 'sto' | 'shop' | null;
+  stationKind: StationKind | null;
   role: 'owner' | 'staff';
   name: string;
   email: string;
@@ -24,7 +25,7 @@ export interface AuthInfo {
 }
 
 /** Бізнес-кабінет: stationId гарантовано є */
-export type BusinessAuth = AuthInfo & { kind: 'business'; stationId: number; stationKind: 'sto' | 'shop'; stationName: string; stationSlug: string };
+export type BusinessAuth = AuthInfo & { kind: 'business'; stationId: number; stationKind: StationKind; stationName: string; stationSlug: string };
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -47,7 +48,7 @@ function readCookie(req: Request, name: string): string | null {
 
 export async function createSession(db: Db, res: Response, userId: number): Promise<void> {
   const { token, id } = newSessionToken();
-  const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000);
+  const expiresAt = daysFromNow(SESSION_DAYS);
   await db.insert(sessions).values({ id, userId, expiresAt });
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
@@ -98,17 +99,42 @@ export function requireUser(req: Request, _res: Response, next: NextFunction): v
   next();
 }
 
-/** Кабінет СТО чи магазину */
-export function requireAuth(req: Request, _res: Response, next: NextFunction): void {
-  if (!req.auth) throw new HttpError(401, 'Увійдіть у кабінет СТО чи магазину');
-  if (!req.auth.stationId) throw new HttpError(403, 'Це розділ для СТО та магазинів. У вас особистий кабінет.');
+/** Особистий кабінет приватної особи («Мої авто») */
+export function requirePersonal(req: Request, _res: Response, next: NextFunction): void {
+  if (!req.auth) throw new HttpError(401, 'Увійдіть у свій кабінет');
+  if (req.auth.kind !== 'personal') throw new HttpError(403, 'Цей розділ доступний лише в особистому кабінеті');
   next();
+}
+
+function assertBusiness(req: Request): void {
+  if (!req.auth) throw new HttpError(401, 'Увійдіть у кабінет СТО чи постачальника');
+  if (!req.auth.stationId) throw new HttpError(403, 'Це розділ для СТО та постачальників. У вас особистий кабінет.');
+}
+
+/** Кабінет СТО чи постачальника */
+export function requireAuth(req: Request, _res: Response, next: NextFunction): void {
+  assertBusiness(req);
+  next();
+}
+
+const WRONG_KIND_MESSAGE: Record<StationKind, string> = {
+  sto: 'Цей розділ доступний лише для кабінету СТО',
+  shop: 'Цей розділ доступний лише для кабінету постачальника',
+};
+
+/** Розділ лише для одного типу кабінету: СТО (записи, авто клієнтів) чи постачальника (склад, замовлення) */
+export function requireStationKind(kind: StationKind): RequestHandler {
+  return (req, _res, next) => {
+    assertBusiness(req);
+    if (req.auth!.stationKind !== kind) throw new HttpError(403, WRONG_KIND_MESSAGE[kind]);
+    next();
+  };
 }
 
 export const business = (req: Request): BusinessAuth => req.auth as BusinessAuth;
 
 export function requireOwner(req: Request, _res: Response, next: NextFunction): void {
-  if (!req.auth) throw new HttpError(401, 'Увійдіть у кабінет СТО');
-  if (req.auth.role !== 'owner') throw new HttpError(403, 'Доступно лише власнику СТО');
+  if (!req.auth) throw new HttpError(401, 'Увійдіть у кабінет');
+  if (req.auth.role !== 'owner') throw new HttpError(403, 'Доступно лише власнику кабінету');
   next();
 }

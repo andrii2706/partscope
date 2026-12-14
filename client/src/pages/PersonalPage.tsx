@@ -1,12 +1,13 @@
 import { Navigate, NavLink, Route, Routes } from 'react-router-dom';
 import { BillingPanel, SearchHistory } from '../components/Billing';
-import { LogoutIcon, SearchIcon, SettingsIcon } from '../components/icons';
+import { CarIcon, LogoutIcon, SearchIcon, SettingsIcon } from '../components/icons';
 import { Button, Spinner } from '../components/ui';
 import { useAuth } from '../lib/auth';
+import MyCarsPage from './MyCarsPage';
 import SearchPage from './SearchPage';
 
 const tab = ({ isActive }: { isActive: boolean }) =>
-  `flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-colors duration-150 ${
+  `flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-sm max-sm:min-h-11 font-medium transition-colors duration-150 ${
     isActive ? 'bg-white text-ink shadow-sm' : 'text-muted hover:text-ink'
   }`;
 
@@ -32,6 +33,9 @@ export default function PersonalPage() {
         <NavLink to="/me" end className={tab}>
           <SearchIcon /> Пошук
         </NavLink>
+        <NavLink to="/me/cars" className={tab}>
+          <CarIcon /> Мої авто
+        </NavLink>
         <NavLink to="/me/balance" className={tab}>
           <SettingsIcon /> Баланс і оплата
         </NavLink>
@@ -41,6 +45,7 @@ export default function PersonalPage() {
       </nav>
       <Routes>
         <Route index element={<SearchPage embedded />} />
+        <Route path="cars" element={<MyCarsPage />} />
         <Route path="balance" element={<BillingPanel />} />
         <Route path="history" element={<SearchHistory searchPath="/me" />} />
       </Routes>

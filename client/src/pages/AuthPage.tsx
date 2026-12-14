@@ -1,15 +1,40 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
-import { CalendarIcon, CarIcon, SearchIcon, TruckIcon, UserIcon } from '../components/icons';
+import { BoxIcon, CalendarIcon, CarIcon, ClipboardIcon, ReceiptIcon, ScanIcon, SearchIcon, UserIcon, UsersIcon } from '../components/icons';
 import { Button, ErrorNote, Field, Input, Note } from '../components/ui';
 import { cabinetPath, useAuth } from '../lib/auth';
 import type { AccountType } from '../types';
 
-const TYPES: Array<{ id: AccountType; title: string; text: string }> = [
-  { id: 'personal', title: 'Приватна особа', text: 'Шукаю деталі для свого авто' },
-  { id: 'sto', title: 'СТО', text: 'Записи клієнтів, авто, постачальники' },
-  { id: 'shop', title: 'Магазин запчастин', text: 'Підбір деталей і ціни постачальників' },
+interface AccountTypeOption {
+  id: AccountType;
+  title: string;
+  text: string;
+  /** Підпис поля з назвою бізнесу; немає — особистий кабінет */
+  nameLabel?: string;
+  namePlaceholder?: string;
+  submitLabel: string;
+}
+
+/** 'shop' — постачальник запчастин (назва в базі лишилась з часів «магазину») */
+const ACCOUNT_TYPES: AccountTypeOption[] = [
+  { id: 'personal', title: 'Особисте користування', text: 'Лише пошук запчастин для свого авто', submitLabel: 'Створити особистий кабінет' },
+  {
+    id: 'shop',
+    title: 'Постачальник запчастин',
+    text: 'Склад, сканування, клієнти, замовлення',
+    nameLabel: 'Назва постачальника',
+    namePlaceholder: 'Напр. «Деталь на Городоцькій»',
+    submitLabel: 'Створити кабінет постачальника',
+  },
+  {
+    id: 'sto',
+    title: 'СТО',
+    text: 'Клієнти, записи на ремонт, кошториси',
+    nameLabel: 'Назва СТО',
+    namePlaceholder: 'Напр. «Гараж на Стрийській»',
+    submitLabel: 'Створити кабінет СТО',
+  },
 ];
 
 const PERKS: Record<AccountType, Array<[ReactNode, string, string]>> = {
@@ -20,22 +45,24 @@ const PERKS: Record<AccountType, Array<[ReactNode, string, string]>> = {
   ],
   sto: [
     [<CalendarIcon className="size-5" />, 'Онлайн-запис', 'Клієнти самі обирають вільний час, ви бачите записи в календарі'],
-    [<CarIcon className="size-5" />, 'База авто клієнтів', 'Історія візитів і підбір деталей саме під авто клієнта'],
-    [<TruckIcon className="size-5" />, 'Ваші постачальники', 'Ціни з бази вашого постачальника прямо в пошуку'],
+    [<UsersIcon className="size-5" />, 'Клієнти та їхні авто', 'Історія візитів і підбір деталей саме під авто клієнта'],
+    [<ReceiptIcon className="size-5" />, 'Кошториси', 'Роботи й деталі з цінами ваших постачальників — клієнту на погодження'],
   ],
   shop: [
-    [<SearchIcon className="size-5" />, 'Швидкий підбір для покупця', 'Народні назви, номери, VIN, варіанти деталей'],
-    [<TruckIcon className="size-5" />, 'Ціни ваших постачальників', 'Прайси й API постачальників в одному пошуку'],
-    [<CarIcon className="size-5" />, 'Аналоги й застосовність', 'Оригінал, замінники і що підходить до авто покупця'],
+    [<BoxIcon className="size-5" />, 'Склад у пошуку PartScope', 'Ваші залишки бачать СТО й покупці та замовляють просто в застосунку'],
+    [<ScanIcon className="size-5" />, 'Сканування', 'Прийом і видача товару сканером або камерою телефону'],
+    [<ClipboardIcon className="size-5" />, 'Клієнти й замовлення', 'Персональні знижки клієнтам, замовлення від СТО в одному списку'],
   ],
 };
+
+const typeFromQuery = (value: string | null): AccountType => ACCOUNT_TYPES.find((t) => t.id === value)?.id ?? 'personal';
 
 export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const { user, ready, refresh } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const initialType = (['personal', 'sto', 'shop'] as const).find((t) => t === params.get('type')) ?? 'personal';
-  const [type, setType] = useState<AccountType>(initialType);
+  const [type, setType] = useState<AccountType>(() => typeFromQuery(params.get('type')));
+  const selected = ACCOUNT_TYPES.find((t) => t.id === type)!;
   const [form, setForm] = useState({ stationName: '', city: '', phone: '', name: '', email: '', password: '' });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -72,7 +99,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
       <div className="space-y-5 md:pt-6">
         <h1 className="text-3xl font-semibold tracking-tight">{mode === 'login' ? 'Вхід у кабінет' : 'Створити кабінет'}</h1>
         <p className="text-muted">
-          {mode === 'login' ? 'Один вхід для особистого кабінету, СТО й магазину.' : 'Оберіть, хто ви, — кабінет підлаштується під вашу роботу.'}
+          {mode === 'login' ? 'Один вхід для особистого кабінету, СТО й постачальника.' : 'Оберіть, хто ви, — кабінет підлаштується під вашу роботу.'}
         </p>
         <ul className="space-y-3 text-sm">
           {perks.map(([icon, title, text], i) => (
@@ -107,7 +134,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
           <>
             <fieldset className="grid gap-2 sm:grid-cols-3">
               <legend className="mb-1.5 text-sm font-medium">Хто ви</legend>
-              {TYPES.map((t) => (
+              {ACCOUNT_TYPES.map((t) => (
                 <button
                   key={t.id}
                   type="button"
@@ -122,15 +149,10 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                 </button>
               ))}
             </fieldset>
-            {business && (
+            {selected.nameLabel && (
               <>
-                <Field label={type === 'sto' ? 'Назва СТО' : 'Назва магазину'}>
-                  <Input
-                    value={form.stationName}
-                    onChange={set('stationName')}
-                    placeholder={type === 'sto' ? 'Напр. «Гараж на Стрийській»' : 'Напр. «Деталь на Городоцькій»'}
-                    required
-                  />
+                <Field label={selected.nameLabel}>
+                  <Input value={form.stationName} onChange={set('stationName')} placeholder={selected.namePlaceholder} required />
                 </Field>
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="Місто">
@@ -162,18 +184,12 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         </Field>
         {error && <ErrorNote>{error}</ErrorNote>}
         <Button variant="primary" size="lg" className="w-full" loading={busy}>
-          {mode === 'login'
-            ? 'Увійти'
-            : type === 'personal'
-              ? 'Створити особистий кабінет'
-              : type === 'sto'
-                ? 'Створити кабінет СТО'
-                : 'Створити кабінет магазину'}
+          {mode === 'login' ? 'Увійти' : selected.submitLabel}
         </Button>
         {mode === 'register' && business && <p className="text-xs text-muted">Пошук у кабінеті — за місячною підпискою; перші дні безкоштовно.</p>}
         {mode === 'login' && (
           <Note>
-            Демо: СТО <b>demo@partscope.local</b>, магазин <b>shop@partscope.local</b>, водій <b>driver@partscope.local</b> — пароль <b>demo12345</b>
+            Демо: СТО <b>demo@partscope.local</b>, постачальник <b>shop@partscope.local</b>, водій <b>driver@partscope.local</b> — пароль <b>demo12345</b>
           </Note>
         )}
       </form>

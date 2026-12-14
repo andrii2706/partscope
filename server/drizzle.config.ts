@@ -8,6 +8,6 @@ export default defineConfig({
   schema: './src/db/schema.ts',
   out: './drizzle',
   dbCredentials: {
-    url: process.env.DATABASE_URL ?? 'postgresql://partscope:partscope@localhost:5433/partscope',
+    url: process.env.DATABASE_URL ?? 'postgresql://partscope:partscope@localhost:5436/partscope',
   },
 });

@@ -1,9 +1,38 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
+import { useAuth } from '../lib/auth';
 import { useVehicle } from '../lib/vehicle';
-import type { VinMatch } from '../types';
+import type { UserCar, VinMatch } from '../types';
 import { VehicleCascade } from './VehicleCascade';
-import { Button, ErrorNote, Modal, Spinner } from './ui';
+import { Button, Chip, ErrorNote, Modal, Spinner, TOUCH } from './ui';
+
+/** Особистий кабінет: свої авто одним натиском (розділ «Мої авто») */
+function MyCarsQuickPick({ onPick }: { onPick: (modificationId: number) => void }) {
+  const { user } = useAuth();
+  const [cars, setCars] = useState<UserCar[]>([]);
+  const personal = user?.kind === 'personal';
+  useEffect(() => {
+    if (personal)
+      api.me
+        .cars()
+        .then(setCars)
+        .catch(() => {});
+  }, [personal]);
+  const pickable = cars.filter((c) => c.modificationId);
+  if (!pickable.length) return null;
+  return (
+    <div className="mb-4 space-y-2">
+      <div className="text-sm font-medium">Мої авто</div>
+      <div className="flex flex-wrap gap-2">
+        {pickable.map((car) => (
+          <Chip key={car.id} className={TOUCH} onClick={() => onPick(car.modificationId!)}>
+            {car.title || car.catalogLabel}
+          </Chip>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function VehiclePicker() {
   const { pickerOpen, closePicker, setModificationId, modelHint } = useVehicle();
@@ -55,6 +84,7 @@ export function VehiclePicker() {
         ))}
       </div>
 
+      <MyCarsQuickPick onPick={pick} />
       {error && (
         <div className="mb-3">
           <ErrorNote>{error}</ErrorNote>

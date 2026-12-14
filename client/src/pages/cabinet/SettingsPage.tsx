@@ -29,6 +29,7 @@ export default function SettingsPage() {
     password: '',
   });
   const owner = user?.role === 'owner';
+  const isSto = user?.stationKind === 'sto';
 
   useEffect(() => {
     api.station
@@ -64,9 +65,9 @@ export default function SettingsPage() {
     <div className="grid gap-8 lg:grid-cols-[1.4fr_1fr]">
       <form onSubmit={save} className="space-y-6">
         <fieldset disabled={!owner} className="space-y-6">
-          {!owner && <Note tone="warn">Змінювати налаштування може лише власник СТО.</Note>}
+          {!owner && <Note tone="warn">Змінювати налаштування може лише власник кабінету.</Note>}
           <section className="space-y-3 rounded-xl bg-white p-5 ring-1 ring-line">
-            <h2 className="font-semibold">Про СТО</h2>
+            <h2 className="font-semibold">{isSto ? 'Про СТО' : 'Про постачальника'}</h2>
             <Field label="Назва">
               <Input value={s.name} onChange={(e) => set('name', e.target.value)} required />
             </Field>
@@ -83,40 +84,42 @@ export default function SettingsPage() {
             </Field>
           </section>
 
-          <section className="space-y-3 rounded-xl bg-white p-5 ring-1 ring-line">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="font-semibold">Онлайн-запис</h2>
-              <label className="flex items-center gap-2 text-sm">
-                {s.onlineBooking ? 'Увімкнено' : 'Вимкнено'}
-                <Toggle checked={s.onlineBooking} onChange={(v) => set('onlineBooking', v)} label="Онлайн-запис" />
-              </label>
-            </div>
-            <a
-              href={bookingUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-2 rounded-lg bg-stone-50 px-3 py-2 text-sm text-accent ring-1 ring-line transition hover:bg-accent-soft hover:ring-stone-300"
-            >
-              <LinkIcon /> {bookingUrl}
-            </a>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="Тривалість запису">
-                <Select value={s.slotMinutes} onChange={(e) => set('slotMinutes', Number(e.target.value))}>
-                  {[15, 30, 45, 60, 90, 120].map((m) => (
-                    <option key={m} value={m}>
-                      {m} хв
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Постів (авто одночасно)">
-                <Input type="number" min={1} max={50} value={s.bays} onChange={(e) => set('bays', Number(e.target.value))} />
-              </Field>
-              <Field label="Запис наперед, днів">
-                <Input type="number" min={1} max={90} value={s.bookingDaysAhead} onChange={(e) => set('bookingDaysAhead', Number(e.target.value))} />
-              </Field>
-            </div>
-          </section>
+          {isSto && (
+            <section className="space-y-3 rounded-xl bg-white p-5 ring-1 ring-line">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="font-semibold">Онлайн-запис</h2>
+                <label className="flex items-center gap-2 text-sm">
+                  {s.onlineBooking ? 'Увімкнено' : 'Вимкнено'}
+                  <Toggle checked={s.onlineBooking} onChange={(v) => set('onlineBooking', v)} label="Онлайн-запис" />
+                </label>
+              </div>
+              <a
+                href={bookingUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center gap-2 rounded-lg bg-stone-50 px-3 py-2 text-sm text-accent ring-1 ring-line transition hover:bg-accent-soft hover:ring-stone-300"
+              >
+                <LinkIcon /> {bookingUrl}
+              </a>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Тривалість запису">
+                  <Select value={s.slotMinutes} onChange={(e) => set('slotMinutes', Number(e.target.value))}>
+                    {[15, 30, 45, 60, 90, 120].map((m) => (
+                      <option key={m} value={m}>
+                        {m} хв
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Постів (авто одночасно)">
+                  <Input type="number" min={1} max={50} value={s.bays} onChange={(e) => set('bays', Number(e.target.value))} />
+                </Field>
+                <Field label="Запис наперед, днів">
+                  <Input type="number" min={1} max={90} value={s.bookingDaysAhead} onChange={(e) => set('bookingDaysAhead', Number(e.target.value))} />
+                </Field>
+              </div>
+            </section>
+          )}
 
           <section className="space-y-2 rounded-xl bg-white p-5 ring-1 ring-line">
             <h2 className="font-semibold">Робочі години</h2>

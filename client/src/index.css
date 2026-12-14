@@ -102,6 +102,13 @@ a {
   }
 }
 
+/* QR чи Code 128 на власній етикетці складу заповнює свою комірку */
+.label-symbol svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 @media print {
   header,
   footer,

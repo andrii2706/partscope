@@ -4,7 +4,7 @@ import { BellIcon, CheckIcon, LinkIcon, MessageIcon, PhoneIcon, RefreshIcon, Sen
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, Input, Note, Spinner, Toggle } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 import { useToast } from '../../lib/toast';
-import type { NotificationItem, NotifySettings, NotifyState } from '../../types';
+import type { NotificationItem, NotifySettings, NotifyState, StationKind } from '../../types';
 
 const EVENT_LABEL: Record<NotificationItem['event'], string> = {
   booking_new: 'Новий онлайн-запис',
@@ -12,6 +12,25 @@ const EVENT_LABEL: Record<NotificationItem['event'], string> = {
   booking_cancelled: 'Запис скасовано',
   test: 'Тестове',
   telegram_linked: 'Підключення Telegram',
+  stock_low: 'Товар закінчується',
+};
+
+/** Тексти сторінки: СТО отримує онлайн-записи, постачальник — «товар закінчується» */
+const PAGE_COPY: Record<StationKind, { title: string; intro: string; telegramHint: string; journalEmpty: string; ownerOnly: string }> = {
+  sto: {
+    title: 'Сповіщення про записи',
+    intro: 'Щоб не пропустити клієнта, який записався онлайн, поки ви в боксі.',
+    telegramHint: 'Нові онлайн-записи приходитимуть у Telegram одразу — в особистий чат або в групу працівників.',
+    journalEmpty: 'Тут з’являтимуться всі сповіщення: нові записи, SMS клієнтам, тестові.',
+    ownerOnly: 'Змінювати налаштування може лише власник СТО.',
+  },
+  shop: {
+    title: 'Сповіщення складу',
+    intro: 'Щоб вчасно дозамовити товар, який закінчується.',
+    telegramHint: 'Коли товар опуститься нижче мінімуму, повідомлення прийде в Telegram — в особистий чат або в групу працівників.',
+    journalEmpty: 'Тут з’являтимуться всі сповіщення: товар закінчується, тестові.',
+    ownerOnly: 'Змінювати налаштування може лише власник кабінету.',
+  },
 };
 
 function timeAgo(iso: string): string {
@@ -63,7 +82,7 @@ function ModeBadge({ mode, live }: { mode: 'live' | 'mock'; live: string }) {
 
 // ---------------- Telegram ----------------
 
-function TelegramCard({ state, owner, onState }: { state: NotifyState; owner: boolean; onState: (s: NotifyState) => void }) {
+function TelegramCard({ state, owner, onState, hint }: { state: NotifyState; owner: boolean; onState: (s: NotifyState) => void; hint: string }) {
   const tg = state.telegram;
   const [link, setLink] = useState<{
     url: string | null;
@@ -178,12 +197,12 @@ function TelegramCard({ state, owner, onState }: { state: NotifyState; owner: bo
         </div>
       ) : (
         <>
-          <p className="text-sm text-muted">Нові онлайн-записи приходитимуть у Telegram одразу — в особистий чат або в групу працівників.</p>
+          <p className="text-sm text-muted">{hint}</p>
           <Button
             variant="dark"
             icon={<LinkIcon />}
             disabled={!owner}
-            title={owner ? undefined : 'Підключає власник СТО'}
+            title={owner ? undefined : 'Підключає власник кабінету'}
             loading={busy}
             onClick={() => run(async () => setLink(await api.station.notify.telegramLink()))}
           >
@@ -197,7 +216,7 @@ function TelegramCard({ state, owner, onState }: { state: NotifyState; owner: bo
 
 // ---------------- Налаштування ----------------
 
-function SettingsCard({ state, owner, onState }: { state: NotifyState; owner: boolean; onState: (s: NotifyState) => void }) {
+function SettingsCard({ state, owner, onState, kind }: { state: NotifyState; owner: boolean; onState: (s: NotifyState) => void; kind: StationKind }) {
   const [form, setForm] = useState<NotifySettings>(state.settings);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -215,44 +234,56 @@ function SettingsCard({ state, owner, onState }: { state: NotifyState; owner: bo
           </span>
           Що надсилати
         </div>
-        <ModeBadge mode={state.sms.mode} live="SMS: TurboSMS" />
+        {kind === 'sto' && <ModeBadge mode={state.sms.mode} live="SMS: TurboSMS" />}
       </div>
 
-      <div className="-mx-3">
-        <ToggleRow
-          label="Новий запис → Telegram"
-          hint={state.telegram.linked ? undefined : 'спершу підключіть Telegram'}
-          checked={form.newBookingTelegram}
-          onChange={(v) => set({ newBookingTelegram: v })}
-          disabled={!owner}
-        />
-        <ToggleRow
-          label="Новий запис → SMS на телефон СТО"
-          checked={form.newBookingSms}
-          onChange={(v) => set({ newBookingSms: v })}
-          disabled={!owner}
-        />
-        {form.newBookingSms && (
-          <div className="px-3 pb-2">
-            <Field label="Телефон для SMS">
-              <Input
-                type="tel"
-                value={form.smsPhone ?? ''}
-                onChange={(e) => set({ smsPhone: e.target.value })}
-                placeholder="+380 67 123 45 67"
-                disabled={!owner}
-              />
-            </Field>
-          </div>
-        )}
-        <ToggleRow
-          label="SMS клієнту про підтвердження чи скасування"
-          hint="Клієнт одразу знає, що його записали. SMS платні за тарифом сервісу."
-          checked={form.clientSms}
-          onChange={(v) => set({ clientSms: v })}
-          disabled={!owner}
-        />
-      </div>
+      {kind === 'shop' ? (
+        <div className="-mx-3">
+          <ToggleRow
+            label="Товар закінчується → Telegram"
+            hint={state.telegram.linked ? 'Коли доступно стає менше мінімуму позиції' : 'спершу підключіть Telegram'}
+            checked={form.lowStockTelegram ?? true}
+            onChange={(v) => set({ lowStockTelegram: v })}
+            disabled={!owner}
+          />
+        </div>
+      ) : (
+        <div className="-mx-3">
+          <ToggleRow
+            label="Новий запис → Telegram"
+            hint={state.telegram.linked ? undefined : 'спершу підключіть Telegram'}
+            checked={form.newBookingTelegram}
+            onChange={(v) => set({ newBookingTelegram: v })}
+            disabled={!owner}
+          />
+          <ToggleRow
+            label="Новий запис → SMS на телефон СТО"
+            checked={form.newBookingSms}
+            onChange={(v) => set({ newBookingSms: v })}
+            disabled={!owner}
+          />
+          {form.newBookingSms && (
+            <div className="px-3 pb-2">
+              <Field label="Телефон для SMS">
+                <Input
+                  type="tel"
+                  value={form.smsPhone ?? ''}
+                  onChange={(e) => set({ smsPhone: e.target.value })}
+                  placeholder="+380 67 123 45 67"
+                  disabled={!owner}
+                />
+              </Field>
+            </div>
+          )}
+          <ToggleRow
+            label="SMS клієнту про підтвердження чи скасування"
+            hint="Клієнт одразу знає, що його записали. SMS платні за тарифом сервісу."
+            checked={form.clientSms}
+            onChange={(v) => set({ clientSms: v })}
+            disabled={!owner}
+          />
+        </div>
+      )}
 
       {error && <ErrorNote>{error}</ErrorNote>}
       {owner && (
@@ -356,7 +387,7 @@ function Bubble({ n, onAction }: { n: NotificationItem; onAction: (n: Notificati
   );
 }
 
-function Journal({ reloadKey }: { reloadKey: number }) {
+function Journal({ reloadKey, emptyText }: { reloadKey: number; emptyText: string }) {
   const [items, setItems] = useState<NotificationItem[] | null>(null);
   const [more, setMore] = useState(true);
   const toast = useToast();
@@ -400,7 +431,7 @@ function Journal({ reloadKey }: { reloadKey: number }) {
         <Spinner />
       ) : items.length === 0 ? (
         <EmptyState icon={<BellIcon className="size-10" />} title="Повідомлень ще не було">
-          Тут з’являтимуться всі сповіщення: нові записи, SMS клієнтам, тестові.
+          {emptyText}
         </EmptyState>
       ) : (
         <Card className="space-y-5 p-5">
@@ -431,6 +462,8 @@ function Journal({ reloadKey }: { reloadKey: number }) {
 export default function NotificationsPage() {
   const { user } = useAuth();
   const owner = user?.role === 'owner';
+  const kind: StationKind = user?.stationKind ?? 'sto';
+  const copy = PAGE_COPY[kind];
   const [state, setState] = useState<NotifyState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
@@ -457,8 +490,8 @@ export default function NotificationsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0 flex-1 basis-72">
-          <h2 className="text-lg font-semibold">Сповіщення про записи</h2>
-          <p className="text-sm text-muted">Щоб не пропустити клієнта, який записався онлайн, поки ви в боксі.</p>
+          <h2 className="text-lg font-semibold">{copy.title}</h2>
+          <p className="text-sm text-muted">{copy.intro}</p>
         </div>
         <Button
           variant="outline"
@@ -504,16 +537,16 @@ export default function NotificationsPage() {
       {!owner && (
         <Note>
           <XIcon className="mr-1 inline size-3.5" />
-          Змінювати налаштування може лише власник СТО.
+          {copy.ownerOnly}
         </Note>
       )}
 
       <div className="grid gap-4 md:grid-cols-2">
-        <TelegramCard state={state} owner={owner} onState={onState} />
-        <SettingsCard state={state} owner={owner} onState={onState} />
+        <TelegramCard state={state} owner={owner} onState={onState} hint={copy.telegramHint} />
+        <SettingsCard state={state} owner={owner} onState={onState} kind={kind} />
       </div>
 
-      <Journal reloadKey={reloadKey} />
+      <Journal reloadKey={reloadKey} emptyText={copy.journalEmpty} />
     </div>
   );
 }

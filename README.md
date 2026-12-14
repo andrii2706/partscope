@@ -33,7 +33,7 @@
 
 ```bash
 npm run install:all          # залежності server + client
-npm run db:up                # PostgreSQL у Docker на порту 5433 (або своя база)
+npm run db:up                # PostgreSQL у Docker на порту 5436 (або своя база)
 cp server/.env.example server/.env   # заповніть ADMIN_TOKEN, за бажання ANTHROPIC_API_KEY
 npm run db:setup             # міграції + seed (довідник, словник, демо-каталог)
 

@@ -1,3 +1,4 @@
+import type { OrderPeriod } from './lib/orders';
 import { shrinkImage } from './lib/shrinkImage';
 import type {
   AccountType,
@@ -10,13 +11,26 @@ import type {
   AuthUser,
   BillingStatus,
   Booking,
+  BookingDetailsInput,
   BookingStatus,
   CarDetail,
   CarInput,
   CarListItem,
   CartQuoteItem,
+  ClientCard,
+  ClientImportOutcome,
+  ClientInput,
+  ClientListItem,
+  Client,
+  DeliveryNote,
   DemoStats,
   DiagramDetail,
+  Estimate,
+  EstimateDetail,
+  EstimateInput,
+  EstimateLineInput,
+  EstimateStage,
+  EstimateSummary,
   DiagramListItem,
   DiagramView,
   FeedAuth,
@@ -25,18 +39,25 @@ import type {
   FeedPreview,
   Health,
   Hotspot,
+  MaintenanceKit,
   Make,
   Miss,
   Model,
   Modification,
   ModificationInfo,
   NotificationItem,
+  OrderDetail,
+  OrderInput,
+  OrderScanResult,
+  OrderSummary,
   NotifySettings,
   NotifyState,
   PartTypeListItem,
   Payment,
   PhotoResponse,
+  PlacedOrder,
   Pricing,
+  PublicEstimate,
   PublicStation,
   QuotaStatus,
   SearchParams,
@@ -44,14 +65,30 @@ import type {
   Slot,
   StaffMember,
   Station,
+  StockArticleMatch,
+  StockBarcode,
+  StockFileImportOutcome,
+  StockFilter,
+  StockImportOutcome,
+  StockItem,
+  StockItemFields,
+  StockMovement,
+  StockMovementKind,
+  StockScanMode,
+  StockScanResult,
   StorePreset,
   Supplier,
   SupplierApiConfig,
   SupplierInput,
+  SupplierOrder,
+  SupplierOrderStatus,
   SyncResult,
   TecDocEnrichResult,
   TecDocStatus,
+  UserCar,
   VinMatch,
+  PartOption,
+  PartsStatus,
 } from './types';
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -67,7 +104,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}, adminToken?: string): Promise<T> {
+async function send(path: string, init: RequestInit = {}, adminToken?: string): Promise<Response> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData)) headers.set('content-type', 'application/json');
   if (adminToken) headers.set('x-admin-token', adminToken);
@@ -77,10 +114,23 @@ async function request<T>(path: string, init: RequestInit = {}, adminToken?: str
   } catch {
     throw new ApiError(0, 'Сервер недоступний. Перевірте, що API запущено.');
   }
-  const data = await res.json().catch(() => null);
-  if (!res.ok)
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
     throw new ApiError(res.status, (data as { error?: string } | null)?.error ?? `Помилка ${res.status}`, data as Record<string, unknown> | null);
-  return data as T;
+  }
+  return res;
+}
+
+async function request<T>(path: string, init: RequestInit = {}, adminToken?: string): Promise<T> {
+  const res = await send(path, init, adminToken);
+  return (await res.json().catch(() => null)) as T;
+}
+
+/** Файл з відповіді (експорт): вміст і ім'я з Content-Disposition */
+async function download(path: string): Promise<{ blob: Blob; fileName: string }> {
+  const res = await send(path);
+  const fileName = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'export';
+  return { blob: await res.blob(), fileName };
 }
 
 const qs = (params: Record<string, string | number | undefined>) =>
@@ -115,6 +165,7 @@ export const api = {
   modification: (id: number) => request<ModificationInfo>(`/vehicles/modifications/${id}`),
   vin: (vin: string) => request<VinMatch>('/vehicles/vin', json('POST', { vin })),
   partTypes: () => request<PartTypeListItem[]>('/part-types'),
+  maintenanceKit: (modificationId: number) => request<MaintenanceKit>(`/catalog/maintenance-kit?${qs({ modificationId })}`),
 
   auth: {
     me: () => request<{ user: AuthUser | null }>('/auth/me'),
@@ -122,6 +173,12 @@ export const api = {
     register: (b: { accountType: AccountType; stationName?: string; city?: string; phone?: string; name: string; email: string; password: string }) =>
       request<{ ok: true }>('/auth/register', json('POST', b)),
     logout: () => request<{ ok: true }>('/auth/logout', { method: 'POST' }),
+  },
+
+  me: {
+    cars: () => request<UserCar[]>('/me/cars'),
+    addCar: (b: { modificationId: number; title?: string | null; vin?: string | null }) => request<UserCar>('/me/cars', json('POST', b)),
+    removeCar: (id: number) => request<{ ok: true }>(`/me/cars/${id}`, { method: 'DELETE' }),
   },
 
   billing: {
@@ -152,20 +209,34 @@ export const api = {
     deleteCar: (id: number) => request<{ ok: true }>(`/station/cars/${id}`, { method: 'DELETE' }),
     bookings: (from: string, days: number) => request<Booking[]>(`/station/bookings?${qs({ from, days })}`),
     slots: (date: string) => request<{ date: string; slots: Slot[] }>(`/station/slots?${qs({ date })}`),
-    createBooking: (b: {
-      date: string;
-      time: string;
-      carId?: number | null;
-      clientName: string;
-      clientPhone: string;
-      carText?: string | null;
-      comment?: string | null;
-      allowOverbook?: boolean;
-    }) => request<Booking>('/station/bookings', json('POST', b)),
-    updateBooking: (id: number, b: { status?: BookingStatus; carId?: number | null }) =>
-      request<Booking>(`/station/bookings/${id}`, json('PATCH', b)),
+    createBooking: (
+      b: BookingDetailsInput & {
+        date: string;
+        time: string;
+        carId?: number | null;
+        clientName: string;
+        clientPhone: string;
+        carText?: string | null;
+        comment?: string | null;
+        allowOverbook?: boolean;
+      },
+    ) => request<Booking>('/station/bookings', json('POST', b)),
+    updateBooking: (
+      id: number,
+      b: Partial<BookingDetailsInput> & { status?: BookingStatus; carId?: number | null; partsStatus?: PartsStatus | null },
+    ) => request<Booking>(`/station/bookings/${id}`, json('PATCH', b)),
     bookingToCar: (id: number) => request<CarListItem>(`/station/bookings/${id}/create-car`, { method: 'POST' }),
-    suppliers: () => request<{ catalog: Supplier[]; own: Supplier[] }>('/station/suppliers'),
+    /** Перерахувати автопідбір деталей (безкоштовно) */
+    suggestParts: (id: number) => request<Booking>(`/station/bookings/${id}/suggest`, { method: 'POST' }),
+    suggestionOptions: (id: number, suggestionId: number) =>
+      request<{ options: PartOption[] }>(`/station/bookings/${id}/suggestions/${suggestionId}/options`),
+    chooseSuggestionArticle: (id: number, suggestionId: number, articleId: number) =>
+      request<Booking>(`/station/bookings/${id}/suggestions/${suggestionId}`, json('PUT', { articleId })),
+    addBookingPart: (id: number, articleId: number) => request<Booking>(`/station/bookings/${id}/suggestions`, json('POST', { articleId })),
+    removeBookingPart: (id: number, suggestionId: number) =>
+      request<Booking>(`/station/bookings/${id}/suggestions/${suggestionId}`, { method: 'DELETE' }),
+    estimateFromBooking: (id: number) => request<{ estimateId: number; created: boolean }>(`/station/bookings/${id}/estimate`, json('POST', {})),
+    suppliers: () => request<{ catalog: Supplier[]; marketplace: Supplier[]; own: Supplier[] }>('/station/suppliers'),
     setSupplierEnabled: (id: number, enabled: boolean) => request<{ ok: true }>(`/station/suppliers/${id}/enabled`, json('PUT', { enabled })),
     previewFeed: (b: { supplierId?: number; feedUrl: string; feedFormat: FeedFormat; feedMapping: FeedMapping; auth?: FeedAuth }) =>
       request<FeedPreview>('/station/suppliers/preview', json('POST', b)),
@@ -175,6 +246,81 @@ export const api = {
     updateSupplier: (id: number, b: SupplierInput) => request<Supplier>(`/station/suppliers/${id}`, json('PUT', b)),
     deleteSupplier: (id: number) => request<{ ok: true }>(`/station/suppliers/${id}`, { method: 'DELETE' }),
     syncSupplier: (id: number) => request<SyncResult>(`/station/suppliers/${id}/sync`, { method: 'POST' }),
+    stock: {
+      list: (p: { q?: string; state?: StockFilter }) => request<StockItem[]>(`/station/stock?${qs(p)}`),
+      low: () => request<StockItem[]>('/station/stock/low'),
+      item: (id: number) => request<{ item: StockItem; barcodes: StockBarcode[] }>(`/station/stock/${id}`),
+      create: (b: StockItemFields & { articleId: number; qtyOnHand: number }) => request<StockItem>('/station/stock', json('POST', b)),
+      update: (id: number, b: StockItemFields) => request<StockItem>(`/station/stock/${id}`, json('PUT', b)),
+      remove: (id: number) => request<{ ok: true }>(`/station/stock/${id}`, { method: 'DELETE' }),
+      movements: (id: number) => request<StockMovement[]>(`/station/stock/${id}/movements`),
+      move: (id: number, b: { kind: StockMovementKind; qty: number; comment?: string | null }) =>
+        request<{ movement: StockMovement; item: StockItem }>(`/station/stock/${id}/movements`, json('POST', b)),
+      addBarcode: (id: number, code: string) => request<StockBarcode>(`/station/stock/${id}/barcodes`, json('POST', { code })),
+      removeBarcode: (id: number, barcodeId: number) => request<{ ok: true }>(`/station/stock/${id}/barcodes/${barcodeId}`, { method: 'DELETE' }),
+      scan: (b: { code: string; mode: StockScanMode; qty?: number }) => request<StockScanResult>('/station/stock/scan', json('POST', b)),
+      findArticles: (q: string) => request<StockArticleMatch[]>(`/station/stock/articles?${qs({ q })}`),
+      importFile: (file: File) => {
+        const fd = new FormData();
+        fd.append('file', file);
+        return request<StockFileImportOutcome>('/station/stock/import', { method: 'POST', body: fd });
+      },
+      resolveImport: (
+        items: Array<{
+          articleId: number;
+          priceUah: number;
+          quantity: number | null;
+          costUah: number | null;
+          minQty: number | null;
+          location: string | null;
+        }>,
+      ) => request<StockImportOutcome>('/station/stock/import/resolve', json('POST', { items })),
+      exportFile: (format: 'csv' | 'xlsx') => download(`/station/stock/export?${qs({ format })}`),
+    },
+    clients: {
+      list: (p: { q?: string; tag?: string }) => request<ClientListItem[]>(`/station/clients?${qs(p)}`),
+      tags: () => request<string[]>('/station/clients/tags'),
+      card: (id: number, ordersPeriod?: OrderPeriod) => request<ClientCard>(`/station/clients/${id}?${qs({ ordersPeriod })}`),
+      create: (b: ClientInput) => request<Client>('/station/clients', json('POST', b)),
+      update: (id: number, b: ClientInput) => request<Client>(`/station/clients/${id}`, json('PUT', b)),
+      remove: (id: number) => request<{ ok: true }>(`/station/clients/${id}`, { method: 'DELETE' }),
+      link: (id: number, stationId: number | null) => request<ClientCard>(`/station/clients/${id}/link`, json('PUT', { stationId })),
+      importFile: (file: File) => {
+        const fd = new FormData();
+        fd.append('file', file);
+        return request<ClientImportOutcome>('/station/clients/import', { method: 'POST', body: fd });
+      },
+    },
+    orders: {
+      list: (p: { status?: SupplierOrderStatus; q?: string }) => request<OrderSummary[]>(`/station/orders?${qs(p)}`),
+      get: (id: number) => request<OrderDetail>(`/station/orders/${id}`),
+      create: (b: OrderInput) => request<OrderDetail>('/station/orders', json('POST', b)),
+      update: (id: number, b: OrderInput) => request<OrderDetail>(`/station/orders/${id}`, json('PUT', b)),
+      setStatus: (id: number, status: SupplierOrderStatus) => request<OrderDetail>(`/station/orders/${id}/status`, json('PUT', { status })),
+      addLine: (id: number, b: { stockItemId: number; qty: number }) => request<OrderDetail>(`/station/orders/${id}/lines`, json('POST', b)),
+      scanLine: (id: number, code: string) => request<OrderScanResult>(`/station/orders/${id}/lines/scan`, json('POST', { code })),
+      updateLine: (id: number, lineId: number, b: { qty: number; priceUah: number }) =>
+        request<OrderDetail>(`/station/orders/${id}/lines/${lineId}`, json('PUT', b)),
+      removeLine: (id: number, lineId: number) => request<OrderDetail>(`/station/orders/${id}/lines/${lineId}`, { method: 'DELETE' }),
+      deliveryNote: (id: number) => request<DeliveryNote>(`/station/orders/${id}/delivery-note`),
+    },
+    estimates: {
+      list: (p: { stage?: EstimateStage; q?: string }) => request<EstimateSummary[]>(`/station/estimates?${qs(p)}`),
+      get: (id: number) => request<EstimateDetail>(`/station/estimates/${id}`),
+      create: (b: EstimateInput) => request<EstimateDetail>('/station/estimates', json('POST', b)),
+      update: (id: number, b: EstimateInput) => request<EstimateDetail>(`/station/estimates/${id}`, json('PUT', b)),
+      remove: (id: number) => request<{ ok: true }>(`/station/estimates/${id}`, { method: 'DELETE' }),
+      setStage: (id: number, stage: EstimateStage) => request<EstimateDetail>(`/station/estimates/${id}/stage`, json('PUT', { stage })),
+      addLine: (id: number, b: EstimateLineInput) => request<EstimateDetail>(`/station/estimates/${id}/lines`, json('POST', b)),
+      updateLine: (id: number, lineId: number, b: EstimateLineInput) =>
+        request<EstimateDetail>(`/station/estimates/${id}/lines/${lineId}`, json('PUT', b)),
+      removeLine: (id: number, lineId: number) => request<EstimateDetail>(`/station/estimates/${id}/lines/${lineId}`, { method: 'DELETE' }),
+      fromKit: (id: number, modificationId?: number) =>
+        request<EstimateDetail>(`/station/estimates/${id}/from-kit`, json('POST', { modificationId })),
+      order: (id: number) =>
+        request<{ estimate: Estimate; suppliers: SupplierOrder[]; placed: PlacedOrder[] }>(`/station/estimates/${id}/order`, json('POST', {})),
+      supplierOrders: (id: number) => request<PlacedOrder[]>(`/station/estimates/${id}/orders`),
+    },
     notify: {
       get: () => request<NotifyState>('/station/notify'),
       save: (b: NotifySettings) => request<NotifyState>('/station/notify/settings', json('PUT', b)),
@@ -187,11 +333,14 @@ export const api = {
   },
 
   public: {
+    estimate: (token: string) => request<PublicEstimate>(`/public/estimates/${encodeURIComponent(token)}`),
     station: (slug: string) => request<PublicStation>(`/public/stations/${encodeURIComponent(slug)}`),
     slots: (slug: string, date: string) =>
       request<{ date: string; slots: Slot[] }>(`/public/stations/${encodeURIComponent(slug)}/slots?${qs({ date })}`),
-    book: (slug: string, b: { date: string; time: string; clientName: string; clientPhone: string; carText: string; comment?: string }) =>
-      request<{ id: number; startAt: string; status: BookingStatus }>(`/public/stations/${encodeURIComponent(slug)}/bookings`, json('POST', b)),
+    book: (
+      slug: string,
+      b: BookingDetailsInput & { date: string; time: string; clientName: string; clientPhone: string; carText: string; comment?: string },
+    ) => request<{ id: number; startAt: string; status: BookingStatus }>(`/public/stations/${encodeURIComponent(slug)}/bookings`, json('POST', b)),
   },
 
   admin: (token: string) => ({

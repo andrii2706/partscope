@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'node:url';
 
-export const DEFAULT_DATABASE_URL = 'postgresql://partscope:partscope@localhost:5433/partscope';
+export const DEFAULT_DATABASE_URL = 'postgresql://partscope:partscope@localhost:5436/partscope';
 
 // .env має пріоритет над змінними Windows/системи: глобальний DATABASE_URL від іншого проєкту
 // інакше тихо перебиває налаштування PartScope.
@@ -102,7 +102,7 @@ export const config = {
   },
 };
 
-/** «partscope@localhost:5433/partscope» — без пароля, для логів */
+/** «partscope@localhost:5436/partscope» — без пароля, для логів */
 export function describeDatabase(url = config.databaseUrl): string {
   try {
     const u = new URL(url);
@@ -124,7 +124,7 @@ export function explainDbError(err: unknown): string | null {
   }
   switch (e?.code) {
     case '28P01':
-      return `Пароль не підійшов для ${target}.\nНа цьому порту відповідає інший Postgres, не контейнер PartScope. Запустіть \`docker compose up -d db\` у папці partscope і перевірте порт у server/.env (має бути 5433).`;
+      return `Пароль не підійшов для ${target}.\nНа цьому порту відповідає інший Postgres, не контейнер PartScope. Запустіть \`docker compose up -d db\` у папці partscope і перевірте порт у server/.env (має бути 5436).`;
     case 'ECONNREFUSED':
       return `Немає з'єднання з ${target}.\nБаза не запущена: \`docker compose up -d db\` у папці partscope (Docker Desktop має бути увімкнений).`;
     case '3D000':

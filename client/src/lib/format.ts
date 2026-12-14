@@ -59,3 +59,10 @@ export function productionText(p: string): string {
   if (!m) return p;
   return m[2] ? `${m[2]}.${m[1]}` : `${m[1]} р.`;
 }
+
+/** «+3», «−2», «0» */
+export function signedQty(n: number): string {
+  if (n > 0) return `+${n}`;
+  if (n < 0) return `−${Math.abs(n)}`;
+  return '0';
+}

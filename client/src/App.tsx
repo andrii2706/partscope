@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { productionText } from './lib/format';
 import PayTestPage from './pages/PayTestPage';
 import PersonalPage from './pages/PersonalPage';
@@ -12,7 +13,12 @@ import AuthPage from './pages/AuthPage';
 import CabinetPage from './pages/cabinet/CabinetPage';
 import CartPage from './pages/CartPage';
 import PublicBookingPage from './pages/PublicBookingPage';
+import PublicEstimatePage from './pages/PublicEstimatePage';
 import SearchPage from './pages/SearchPage';
+import { Spinner } from './components/ui';
+
+/** Накладна для друку потрібна лише постачальнику — вантажимо окремо */
+const DeliveryNotePage = lazy(() => import('./pages/DeliveryNotePage'));
 
 function VehicleChip() {
   const { vehicle, openPicker, setModificationId, production } = useVehicle();
@@ -61,12 +67,12 @@ export default function App() {
   const { user } = useAuth();
   const { count } = useCart();
   const { pathname } = useLocation();
-  // Публічна сторінка запису — без навігації сервісу, лише брендинг СТО
-  const isPublic = pathname.startsWith('/s/');
+  // Публічні сторінки (запис /s/, кошторис /e/) і документи для друку (/print/) — без навігації сервісу
+  const isStandalone = pathname.startsWith('/s/') || pathname.startsWith('/e/') || pathname.startsWith('/print/');
 
   return (
     <div className="flex min-h-screen flex-col">
-      {!isPublic && (
+      {!isStandalone && (
         <header className="sticky top-0 z-40 border-b border-line bg-white/90 backdrop-blur">
           <div className="mx-auto flex h-16 max-w-6xl items-center gap-1.5 px-4 sm:gap-3 sm:px-6">
             <Link to="/" className="group mr-1 flex items-center gap-2 font-semibold tracking-tight" title="На головну">
@@ -93,7 +99,9 @@ export default function App() {
               <NavLink
                 to={user ? cabinetPath(user) : '/login'}
                 className={navClass}
-                title={user ? `${cabinetTitle(user)}${user.stationName ? `: ${user.stationName}` : ''}` : 'Вхід: особистий кабінет, СТО, магазин'}
+                title={
+                  user ? `${cabinetTitle(user)}${user.stationName ? `: ${user.stationName}` : ''}` : 'Вхід: особистий кабінет, СТО, постачальник'
+                }
               >
                 <UserIcon />
                 <span className="hidden sm:inline">{user ? cabinetTitle(user) : 'Увійти'}</span>
@@ -105,7 +113,7 @@ export default function App() {
           </div>
         </header>
       )}
-      <main className={`mx-auto w-full flex-1 px-4 py-6 sm:px-6 sm:py-8 ${isPublic ? 'max-w-2xl' : 'max-w-6xl'}`}>
+      <main className={`mx-auto w-full flex-1 px-4 py-6 sm:px-6 sm:py-8 ${isStandalone ? 'max-w-2xl' : 'max-w-6xl'}`}>
         <Routes>
           <Route path="/" element={<SearchPage />} />
           <Route path="/cart" element={<CartPage />} />
@@ -115,12 +123,21 @@ export default function App() {
           <Route path="/me/*" element={<PersonalPage />} />
           <Route path="/pay/test/:id" element={<PayTestPage />} />
           <Route path="/s/:slug" element={<PublicBookingPage />} />
+          <Route path="/e/:token" element={<PublicEstimatePage />} />
+          <Route
+            path="/print/orders/:id"
+            element={
+              <Suspense fallback={<Spinner />}>
+                <DeliveryNotePage />
+              </Suspense>
+            }
+          />
           <Route path="/admin" element={<AdminPage />} />
         </Routes>
       </main>
       <footer className="border-t border-line px-4 py-6 text-center text-xs leading-relaxed text-muted">
         PartScope · пошук запчастин за народними назвами й номерами
-        {!isPublic && (
+        {!isStandalone && (
           <>
             {' · '}
             <Link to="/admin" className="underline-offset-2 hover:text-ink hover:underline">

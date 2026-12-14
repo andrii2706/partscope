@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addDays, weekdayOf, zonedDateInfo, zonedToUtc } from '../lib/time.js';
-import { assertPublicUrl, guessMapping, parseCsv, parseJson, toFeedLines } from './feed.js';
+import { assertPublicUrl, guessColumn, guessMapping, parseCsv, parseJson, pickArticle, toFeedLines } from './feed.js';
 
 describe('прайс постачальника', () => {
   it('CSV з крапкою з комою, лапками і BOM', () => {
@@ -51,5 +51,44 @@ describe('час СТО (Europe/Kyiv)', () => {
     expect(addDays('2026-12-31', 1)).toBe('2027-01-01');
     // 23:30 UTC 19.11 — це вже 20.11 у Києві
     expect(zonedDateInfo(new Date('2026-11-19T23:30:00Z'), 'Europe/Kyiv')).toMatchObject({ date: '2026-11-20', weekday: 5 });
+  });
+});
+
+describe('зіставлення рядка прайсу з артикулом каталогу', () => {
+  const trw = { id: 1, brand: 'TRW', nn: 'GDB1550', partTypeId: 5, attrs: {} };
+  const ate = { id: 2, brand: 'ATE', nn: 'GDB1550', partTypeId: 5, attrs: {} };
+
+  it('бренд пишуть по-різному — порівнюємо перше слово', () => {
+    expect(pickArticle({ brand: 'trw automotive' }, [ate, trw], { catalogFromFeeds: true })).toBe(trw);
+  });
+
+  it('без бренду в прайсі — єдиний кандидат за номером', () => {
+    expect(pickArticle({ brand: null }, [trw], { catalogFromFeeds: true })).toBe(trw);
+  });
+
+  it('без бренду й кілька кандидатів — не вгадуємо', () => {
+    expect(pickArticle({ brand: null }, [trw, ate], { catalogFromFeeds: false })).toBeUndefined();
+  });
+
+  it('каталог із прайсів: інший бренд з тим самим номером — інша деталь', () => {
+    expect(pickArticle({ brand: 'Bosch' }, [trw], { catalogFromFeeds: true })).toBeUndefined();
+  });
+
+  it('звичайний каталог: єдиний кандидат приймаємо й з іншим брендом', () => {
+    expect(pickArticle({ brand: 'Bosch' }, [trw], { catalogFromFeeds: false })).toBe(trw);
+  });
+});
+
+describe('пошук колонки за назвою', () => {
+  it('точний збіг важливіший за часткове входження', () => {
+    expect(guessColumn(['Мін. залишок', 'Залишок'], ['залишок'])).toBe('Залишок');
+  });
+
+  it('часткове входження, якщо точного немає', () => {
+    expect(guessColumn(['Комірка на складі'], ['комірка'])).toBe('Комірка на складі');
+  });
+
+  it('немає збігу — undefined', () => {
+    expect(guessColumn(['Бренд'], ['місце'])).toBeUndefined();
   });
 });

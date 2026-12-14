@@ -109,7 +109,7 @@ export function Paywall({ quota, message }: { quota: QuotaStatus; message: strin
             </Link>
           </div>
           <p className="text-xs text-muted">
-            СТО чи магазин?{' '}
+            СТО чи постачальник?{' '}
             <Link to="/register?type=sto" className="text-accent hover:underline">
               Бізнес-кабінет
             </Link>{' '}

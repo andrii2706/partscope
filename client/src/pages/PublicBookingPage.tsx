@@ -1,22 +1,59 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { useParams } from 'react-router-dom';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
+import { BookingDetailsFields, EMPTY_BOOKING_DETAILS, type BookingDetailsValue } from '../components/BookingDetailsFields';
+import { CarFromCatalog, type CatalogCar } from '../components/CarFromCatalog';
 import { CheckIcon, ClockIcon, PhoneIcon } from '../components/icons';
 import { addDaysIso, DayStrip, formatDateLong, SlotGrid, todayIso } from '../components/SlotPicker';
-import { Button, ErrorNote, Field, Input, Spinner, Textarea } from '../components/ui';
+import { Button, ErrorNote, Field, Input, Spinner, Textarea, TOUCH } from '../components/ui';
+import { parseMileage, readBookingPrefill } from '../lib/bookings';
 import type { PublicStation, Slot } from '../types';
 
 const DAY_SHORT = ['', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Нд'];
+/** Телефон з минулого запису — щоб не вводити щоразу */
+const PHONE_KEY = 'partscope.bookingPhone';
+
+const savedPhone = () => {
+  try {
+    return localStorage.getItem(PHONE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+};
+const rememberPhone = (phone: string) => {
+  try {
+    localStorage.setItem(PHONE_KEY, phone);
+  } catch {
+    // приватний режим браузера — не страшно
+  }
+};
+
+function Step({ n, title, active = true, children }: { n: number; title: string; active?: boolean; children: ReactNode }) {
+  return (
+    <section className={`space-y-3 transition-opacity ${active ? '' : 'pointer-events-none opacity-40'}`}>
+      <h2 className="flex items-center gap-2 font-semibold">
+        <span className="flex size-6 items-center justify-center rounded-full bg-accent text-xs text-white">{n}</span>
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
 
 /** Публічна сторінка СТО для онлайн-запису клієнтів: /s/<slug> */
 export default function PublicBookingPage() {
   const { slug = '' } = useParams();
+  // Із «Моїх авто»: ?kind=repair&car=…&mod=…&vin=…&name=…
+  const [params] = useSearchParams();
+  const [prefill] = useState(() => readBookingPrefill(params));
   const [station, setStation] = useState<PublicStation | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [date, setDate] = useState(todayIso());
   const [slots, setSlots] = useState<Slot[] | null>(null);
   const [time, setTime] = useState<string | null>(null);
-  const [form, setForm] = useState({ clientName: '', clientPhone: '', carText: '', comment: '' });
+  const [form, setForm] = useState({ clientName: prefill.clientName, clientPhone: savedPhone(), carText: prefill.carText, comment: '' });
+  const [details, setDetails] = useState<BookingDetailsValue>({ ...EMPTY_BOOKING_DETAILS, kind: prefill.kind ?? 'maintenance' });
+  const [car, setCar] = useState<CatalogCar>({ modificationId: prefill.modificationId, label: null, vin: prefill.vin });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<{ date: string; time: string } | null>(null);
@@ -59,7 +96,17 @@ export default function PublicBookingPage() {
     setError(null);
     setBusy(true);
     try {
-      await api.public.book(slug, { date, time, ...form });
+      await api.public.book(slug, {
+        date,
+        time,
+        ...form,
+        kind: details.kind,
+        problem: details.kind === 'repair' ? details.problem : null,
+        mileageKm: parseMileage(details.mileage),
+        modificationId: car.modificationId,
+        vin: car.vin,
+      });
+      rememberPhone(form.clientPhone);
       setDone({ date, time });
     } catch (err) {
       setError((err as ApiError).message);
@@ -116,7 +163,9 @@ export default function PublicBookingPage() {
             className="mt-5"
             onClick={() => {
               setDone(null);
-              setForm({ clientName: '', clientPhone: '', carText: '', comment: '' });
+              setForm({ ...form, carText: '', comment: '' });
+              setDetails(EMPTY_BOOKING_DETAILS);
+              setCar({ modificationId: null, label: null, vin: null });
             }}
           >
             Записати ще одне авто
@@ -126,11 +175,7 @@ export default function PublicBookingPage() {
         <ErrorNote>Онлайн-запис на цьому СТО тимчасово вимкнено. Зателефонуйте, будь ласка.</ErrorNote>
       ) : (
         <form onSubmit={submit} className="space-y-6">
-          <section className="space-y-3">
-            <h2 className="flex items-center gap-2 font-semibold">
-              <span className="flex size-6 items-center justify-center rounded-full bg-accent text-xs text-white">1</span>
-              Оберіть день і час
-            </h2>
+          <Step n={1} title="Оберіть день і час">
             <DayStrip from={todayIso()} days={Math.min(station.bookingDaysAhead + 1, 30)} value={date} onChange={setDate} closed={closed} />
             <SlotGrid slots={slots} value={time} onChange={setTime} />
             {time && (
@@ -139,16 +184,40 @@ export default function PublicBookingPage() {
                 {formatDateLong(date)}, {time} · ~{station.slotMinutes} хв
               </p>
             )}
-          </section>
+          </Step>
 
-          <section className={`space-y-3 transition-opacity ${time ? '' : 'pointer-events-none opacity-40'}`}>
-            <h2 className="flex items-center gap-2 font-semibold">
-              <span className="flex size-6 items-center justify-center rounded-full bg-accent text-xs text-white">2</span>
-              Ваші дані
-            </h2>
+          <Step n={2} title="Авто і причина візиту" active={!!time}>
+            <BookingDetailsFields value={details} onChange={setDetails} />
+            <Field label="Авто з каталогу" hint="Необов’язково, але так СТО одразу підбере деталі">
+              <CarFromCatalog
+                value={car}
+                onChange={(next) => {
+                  setCar(next);
+                  if (next.label && !form.carText.trim()) setForm({ ...form, carText: next.label });
+                }}
+              />
+            </Field>
+            <Field label="Авто">
+              <Input
+                value={form.carText}
+                onChange={(e) => setForm({ ...form, carText: e.target.value })}
+                required
+                placeholder="Напр. Skoda Octavia A7, 2016"
+                className={TOUCH}
+              />
+            </Field>
+          </Step>
+
+          <Step n={3} title="Ваші дані" active={!!time}>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Ім’я">
-                <Input value={form.clientName} onChange={(e) => setForm({ ...form, clientName: e.target.value })} required autoComplete="name" />
+                <Input
+                  value={form.clientName}
+                  onChange={(e) => setForm({ ...form, clientName: e.target.value })}
+                  required
+                  autoComplete="name"
+                  className={TOUCH}
+                />
               </Field>
               <Field label="Телефон">
                 <Input
@@ -158,29 +227,22 @@ export default function PublicBookingPage() {
                   placeholder="+380 67 123 45 67"
                   inputMode="tel"
                   autoComplete="tel"
+                  className={TOUCH}
                 />
               </Field>
             </div>
-            <Field label="Авто">
-              <Input
-                value={form.carText}
-                onChange={(e) => setForm({ ...form, carText: e.target.value })}
-                required
-                placeholder="Напр. Skoda Octavia A7, 2016"
-              />
-            </Field>
-            <Field label="Що турбує (необов’язково)">
+            <Field label="Коментар (необов’язково)">
               <Textarea
                 value={form.comment}
                 onChange={(e) => setForm({ ...form, comment: e.target.value })}
-                placeholder="Скрипить при гальмуванні, стук спереду…"
+                placeholder="Зручний час для дзвінка, побажання…"
               />
             </Field>
             {error && <ErrorNote>{error}</ErrorNote>}
             <Button variant="primary" size="lg" className="w-full" loading={busy} disabled={!time}>
               Записатися {time ? `на ${time}` : ''}
             </Button>
-          </section>
+          </Step>
         </form>
       )}
       <p className="text-center text-xs text-muted">Запис через PartScope</p>

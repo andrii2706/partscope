@@ -1,5 +1,7 @@
 import type { SupplierApiService } from './suppliers/api/service.js';
 import { billingRoutes } from './http/billingRoutes.js';
+import { BookingPartsAdvisor } from './booking/bookingAdvisor.js';
+import { DrizzleMaintenanceKitSource } from './catalog/maintenanceKitSource.js';
 import cors from 'cors';
 import express, { type Express } from 'express';
 import { loadSession } from './auth/session.js';
@@ -9,17 +11,23 @@ import { adminRoutes, requireAdmin } from './http/adminRoutes.js';
 import { adminSupplierRoutes } from './http/adminSupplierRoutes.js';
 import { authRoutes } from './http/authRoutes.js';
 import { catalogRoutes } from './http/catalogRoutes.js';
+import { clientRoutes } from './http/clientRoutes.js';
 import { diagramAdminRoutes, diagramPublicRoutes } from './http/diagramRoutes.js';
+import { estimateRoutes } from './http/estimateRoutes.js';
+import { maintenanceKitRoutes } from './http/maintenanceKitRoutes.js';
+import { myCarsRoutes } from './http/myCarsRoutes.js';
 import { publicRoutes } from './http/publicRoutes.js';
 import { searchRoutes } from './http/searchRoutes.js';
 import { notifyRoutes } from './http/notifyRoutes.js';
 import { stationRoutes } from './http/stationRoutes.js';
+import { stockRoutes } from './http/stockRoutes.js';
 import type { Notifier } from './notify/notifier.js';
 import { errorHandler } from './http/util.js';
 import type { PhotoReader } from './llm/claude.js';
 import type { SearchService } from './search/searchService.js';
 import type { TelegramApi } from './notify/channels.js';
 import { opsRoutes } from './http/opsRoutes.js';
+import { orderRoutes } from './http/orderRoutes.js';
 import { onVercel } from './runtime.js';
 import type { TecDocService } from './tecdoc/enrich.js';
 
@@ -60,16 +68,24 @@ export function createApp(deps: AppDeps): Express {
   );
 
   app.use('/api', loadSession(deps.db));
+  // Автопідбір деталей до записів: словник назв пошуку + каталог, без списання пошуків
+  const bookingDeps = { notifier: deps.notifier, advisor: new BookingPartsAdvisor(new DrizzleMaintenanceKitSource(deps.db), deps.search) };
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, llm: deps.search.llmEnabled, photo: deps.photoReader !== null });
   });
   app.use('/api', opsRoutes(deps.db, deps.search, deps.notifier, deps.telegramApi ?? null));
   app.use('/api/auth', authRoutes(deps.db));
+  app.use('/api/me/cars', myCarsRoutes(deps.db));
   app.use('/api/station/notify', notifyRoutes(deps.db, deps.notifier));
-  app.use('/api/station', stationRoutes(deps.db, deps.notifier));
-  app.use('/api/public', publicRoutes(deps.db, deps.notifier));
+  app.use('/api/station/stock', stockRoutes(deps.db, deps.notifier));
+  app.use('/api/station/orders', orderRoutes(deps.db, deps.notifier));
+  app.use('/api/station/clients', clientRoutes(deps.db));
+  app.use('/api/station/estimates', estimateRoutes(deps.db));
+  app.use('/api/station', stationRoutes(deps.db, bookingDeps));
+  app.use('/api/public', publicRoutes(deps.db, bookingDeps));
   app.use('/api/billing', billingRoutes(deps.db));
+  app.use('/api/catalog', maintenanceKitRoutes(deps.db));
   app.use('/api', searchRoutes(deps.db, deps.search, deps.photoReader, deps.supplierApi ?? null));
   app.use('/api', catalogRoutes(deps.db, { vinRemote: deps.vinRemote, tecdoc: deps.tecdoc ?? null, supplierApi: deps.supplierApi ?? null }));
   app.use('/api', diagramPublicRoutes(deps.db));

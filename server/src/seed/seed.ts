@@ -45,9 +45,9 @@ import { planNewBooking } from '../notify/format.js';
 import { DEMO_DIAGRAMS } from './demoDiagrams.js';
 import { DEMO_DRIVER_EMAIL, DEMO_EMAIL, DEMO_PASSWORD, DEMO_SHOP_EMAIL } from './demoConstants.js';
 import { STORE_PRESETS } from '../suppliers/stores.js';
-import { normalizeNumber, normalizeText } from '../search/normalize.js';
+import { normalizeNumber } from '../search/normalize.js';
 import { changeMonth, generateArticles, rng, SUPPLIERS, type GroupDef } from './articles.js';
-import { mergedAliases } from './aliasesExtra.js';
+import { seedAliasesOf } from './aliasRecords.js';
 import { CATEGORIES, type AliasKind } from './partTypes.js';
 import { ENGINES, MAKES, type OemSpec } from './vehicles.js';
 
@@ -58,11 +58,6 @@ const withDemo = !process.argv.includes('--no-demo');
 
 async function chunked<T>(rows: T[], size: number, fn: (chunk: T[]) => Promise<unknown>) {
   for (let i = 0; i < rows.length; i += size) await fn(rows.slice(i, i + size));
-}
-
-function parseAlias(raw: string): { alias: string; weight: number } {
-  const [alias, w] = raw.split('@');
-  return { alias: alias!.trim(), weight: w ? Number(w) : 1 };
 }
 
 async function main() {
@@ -115,13 +110,7 @@ async function main() {
         .returning();
       typeIdBySlug.set(t.slug, pt!.id);
 
-      const rows = Object.entries(mergedAliases(t)).flatMap(([kind, list]) =>
-        (list ?? []).map((raw) => {
-          const { alias, weight } = parseAlias(raw);
-          return { partTypeId: pt!.id, alias, normalized: normalizeText(alias), kind: kind as AliasKind, weight };
-        }),
-      );
-      const valid = rows.filter((r) => r.normalized);
+      const valid = seedAliasesOf(t).map((a) => ({ partTypeId: pt!.id, ...a }));
       if (valid.length) {
         const inserted = await db.insert(partAliases).values(valid).onConflictDoNothing().returning({ id: partAliases.id });
         aliasCount += inserted.length;
@@ -358,12 +347,12 @@ async function seedDemoStation(modIdByKey: Map<string, number>) {
       subscriptionUntil: new Date(Date.now() + 365 * 86400_000),
     })
     .returning();
-  // Демо-магазин автозапчастин (без записів на ремонт), підписка в пробному періоді
+  // Демо-постачальник запчастин (без записів на ремонт), підписка в пробному періоді
   const [shop] = await db
     .insert(stations)
     .values({
       kind: 'shop',
-      name: 'Демо-магазин «Деталь на Городоцькій»',
+      name: 'Демо-постачальник «Деталь на Городоцькій»',
       slug: 'demo-shop',
       city: 'Львів',
       workHours: DEFAULT_WORK_HOURS,

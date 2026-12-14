@@ -188,6 +188,8 @@ export interface ArticleDetail {
     note?: string | null;
   }>;
   offers: Offer[];
+  /** Скільки цієї деталі на вашому складі (кабінет постачальника); null — немає або це не постачальник */
+  myStock?: MyStock | null;
   /** «Знайти на Exist.ua / DOK.ua» — пошук цієї деталі на сайті магазину */
   storeLinks: Array<{ supplierId: number; name: string; url: string }>;
   tecdoc: ArticleTecDoc;
@@ -226,10 +228,14 @@ export interface TecDocEnrichResult {
   changed: boolean;
 }
 
+/** catalog — платформа; own — ваш постачальник; ownStock — ваш склад; marketplace — склад постачальника PartScope */
+export type OfferOrigin = 'catalog' | 'own' | 'ownStock' | 'marketplace';
+
 export interface Offer {
   supplierId: number;
   supplier: string;
   supplierKind?: 'catalog' | 'custom';
+  origin?: OfferOrigin;
   priceUah: number;
   quantity: number;
   deliveryDays: number;
@@ -285,13 +291,16 @@ export interface PartTypeListItem {
   aliasCount: number;
 }
 
-// ---- акаунт СТО ----
+// ---- акаунт ----
+/** Тип бізнес-кабінету: sto — СТО; shop — постачальник запчастин (у базі лишилась назва «shop») */
+export type StationKind = 'sto' | 'shop';
+
 export interface AuthUser {
   userId: number;
-  /** personal — особистий кабінет; business — СТО чи магазин */
+  /** personal — особистий кабінет; business — СТО чи постачальник */
   kind: 'personal' | 'business';
   stationId: number | null;
-  stationKind: 'sto' | 'shop' | null;
+  stationKind: StationKind | null;
   role: 'owner' | 'staff';
   name: string;
   email: string;
@@ -299,7 +308,7 @@ export interface AuthUser {
   stationSlug: string | null;
 }
 
-export type AccountType = 'personal' | 'sto' | 'shop';
+export type AccountType = 'personal' | StationKind;
 
 /** Скільки пошуків лишилось / до коли підписка */
 export interface QuotaStatus {
@@ -391,6 +400,7 @@ export interface CarListItem {
   mileageKm: number | null;
   ownerName: string | null;
   ownerPhone: string | null;
+  clientId: number | null;
   modificationId: number | null;
   catalogLabel: string | null;
   nextBooking: string | null;
@@ -398,9 +408,48 @@ export interface CarListItem {
 
 export type BookingStatus = 'new' | 'confirmed' | 'done' | 'cancelled';
 
+/** maintenance — планове ТО; repair — поломка */
+export type BookingKind = 'maintenance' | 'repair';
+/** Деталі до запису: треба замовити → замовлено → на СТО */
+export type PartsStatus = 'to_order' | 'ordered' | 'at_station';
+/** Підбір деталей: є підказки / опис неоднозначний / нема з чого підбирати */
+export type SuggestionState = 'suggested' | 'ambiguous' | 'empty';
+
+/** Деталь, яка, ймовірно, знадобиться для запису (рахує сервер) */
+export interface BookingSuggestion {
+  id: number;
+  /** kit — комплект ТО; folk — з опису поломки; manual — додав майстер */
+  source: 'kit' | 'folk' | 'manual';
+  partTypeId: number | null;
+  partTypeName: string | null;
+  articleId: number | null;
+  article: { brand: string; number: string; name: string } | null;
+  label: string;
+  side: Side | null;
+  axle: Axle | null;
+  qty: number;
+  confidence: number;
+}
+
+/** Деталь для «Швидкого підбору»: найкращі пропозиції в наявності */
+export interface PartOption {
+  article: { id: number; brand: string; number: string; name: string; partTypeName: string; isOem: boolean };
+  offers: Array<{ supplierId: number; supplier: string; priceUah: number; quantity: number; deliveryDays: number }>;
+}
+
+/** Поля запису, спільні для онлайн-запису й запису в кабінеті */
+export interface BookingDetailsInput {
+  kind: BookingKind;
+  problem?: string | null;
+  mileageKm?: number | null;
+  modificationId?: number | null;
+  vin?: string | null;
+}
+
 export interface Booking {
   id: number;
   carId: number | null;
+  clientId: number | null;
   clientName: string;
   clientPhone: string;
   carText: string | null;
@@ -409,8 +458,18 @@ export interface Booking {
   endAt: string;
   status: BookingStatus;
   source: 'online' | 'manual';
+  kind: BookingKind;
+  problem: string | null;
+  mileageKm: number | null;
+  modificationId: number | null;
+  vin: string | null;
+  partsStatus: PartsStatus | null;
+  suggestionState: SuggestionState | null;
   carTitle?: string | null;
   carPlate?: string | null;
+  suggestions?: BookingSuggestion[];
+  /** Кошторис, створений із запису */
+  estimateId?: number | null;
 }
 
 export interface CarDetail extends Omit<CarListItem, 'nextBooking'> {
@@ -427,7 +486,230 @@ export interface CarInput {
   mileageKm?: number | null;
   ownerName?: string | null;
   ownerPhone?: string | null;
+  clientId?: number | null;
   notes?: string | null;
+}
+
+// ---- клієнти кабінету ----
+/** Тип покупця постачальника; у СТО клієнт завжди private (власник авто) */
+export type ClientKind = 'sto' | 'private' | 'shop';
+
+export interface ClientListItem {
+  id: number;
+  kind: ClientKind;
+  name: string;
+  /** +380XXXXXXXXX */
+  phone: string | null;
+  email: string | null;
+  city: string | null;
+  tags: string[];
+  discountPct: number;
+  smsConsent: boolean;
+  linkedStationId: number | null;
+  carCount: number;
+}
+
+export interface Client extends Omit<ClientListItem, 'carCount'> {
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClientInput {
+  kind?: ClientKind;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  city: string | null;
+  notes: string | null;
+  tags: string[];
+  discountPct: number;
+  smsConsent: boolean;
+}
+
+/** Кабінет PartScope коротко: для прив'язки клієнта постачальника */
+export interface StationSummary {
+  id: number;
+  name: string;
+  city: string | null;
+  kind: StationKind;
+}
+
+export interface ClientCar {
+  id: number;
+  title: string;
+  plate: string | null;
+  vin: string | null;
+  year: number | null;
+  modificationId: number | null;
+  catalogLabel: string | null;
+}
+
+export interface ClientBooking {
+  id: number;
+  startAt: string;
+  status: BookingStatus;
+  source: 'online' | 'manual';
+  comment: string | null;
+  carId: number | null;
+  carText: string | null;
+}
+
+/** Замовлення клієнта постачальника: останні замовлення, кількість і сума за період (без скасованих) */
+export interface ClientOrders {
+  items: OrderSummary[];
+  count: number;
+  totalUah: number;
+  /** null — за весь час */
+  periodDays: number | null;
+  lastOrder: OrderSummary | null;
+}
+
+// ===================== Замовлення постачальнику =====================
+
+export type SupplierOrderStatus = 'new' | 'confirmed' | 'picked' | 'handed_over' | 'cancelled';
+
+export interface OrderSummary {
+  id: number;
+  status: SupplierOrderStatus;
+  comment: string | null;
+  clientId: number | null;
+  clientName: string | null;
+  /** СТО, що замовило з кошторису */
+  buyerStationId: number | null;
+  buyerName: string | null;
+  estimateId: number | null;
+  bookingId: number | null;
+  createdAt: string;
+  updatedAt: string;
+  lineCount: number;
+  totalUah: number;
+}
+
+export interface OrderRecord {
+  id: number;
+  supplierStationId: number;
+  clientId: number | null;
+  buyerStationId: number | null;
+  estimateId: number | null;
+  bookingId: number | null;
+  status: SupplierOrderStatus;
+  comment: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderLine {
+  id: number;
+  /** null — товару вже немає на складі */
+  stockItemId: number | null;
+  articleId: number | null;
+  brand: string | null;
+  number: string | null;
+  name: string;
+  qty: number;
+  priceUah: number;
+  /** Доступно зараз на складі (залишок мінус резерв); null — позиції немає */
+  available: number | null;
+  location: string | null;
+  totalUah: number;
+  code: string | null;
+}
+
+export interface OrderDetail {
+  order: OrderRecord;
+  client: { id: number; name: string; phone: string | null; city: string | null; kind: ClientKind; discountPct: number } | null;
+  buyerStation: { id: number; name: string; phone: string | null; city: string | null; address: string | null } | null;
+  lines: OrderLine[];
+  totalUah: number;
+  nextStatuses: SupplierOrderStatus[];
+  editable: boolean;
+}
+
+export interface OrderInput {
+  clientId?: number | null;
+  comment?: string | null;
+}
+
+export type OrderScanResult = { found: false; code: string } | { found: true; item: StockItem; detail: OrderDetail };
+
+export interface DeliveryNoteParty {
+  name: string;
+  phone: string | null;
+  city: string | null;
+}
+
+/** Видаткова накладна (не фіскальний чек) */
+export interface DeliveryNote {
+  number: number;
+  issuedAt: string;
+  supplier: DeliveryNoteParty & { address: string | null };
+  buyer: DeliveryNoteParty;
+  lines: Array<{
+    n: number;
+    brand: string | null;
+    number: string | null;
+    name: string;
+    unit: string;
+    qty: number;
+    priceUah: number;
+    totalUah: number;
+  }>;
+  totalQty: number;
+  totalUah: number;
+  comment: string | null;
+}
+
+/** «Замовити в постачальників»: деталі за постачальниками і створені замовлення постачальникам PartScope */
+export interface EstimateOrders {
+  suppliers: SupplierOrder[];
+  placed: PlacedOrder[];
+}
+
+/** Замовлення постачальнику PartScope з кошторису СТО */
+export interface PlacedOrder {
+  id: number;
+  status: SupplierOrderStatus;
+  supplierStationId: number;
+  supplierName: string;
+  /** Склад постачальника — збігається з supplier.id групи «Замовити в постачальників» */
+  supplierId: number | null;
+  createdAt: string;
+  updatedAt: string;
+  lineCount: number;
+  totalUah: number;
+}
+
+/** Картка клієнта: розділи залежать від типу кабінету */
+export interface ClientCard {
+  client: Client;
+  linkedStation: StationSummary | null;
+  /** СТО */
+  cars?: ClientCar[];
+  bookings?: ClientBooking[];
+  estimates?: EstimateSummary[];
+  /** Постачальник */
+  linkSuggestions?: StationSummary[];
+  orders?: ClientOrders;
+}
+
+export interface ClientImportOutcome {
+  total: number;
+  created: number;
+  /** Нових клієнтів без телефону: повторний імпорт того самого файлу створить їх знову */
+  withoutPhone: number;
+  updated: number;
+  rejected: Array<{ row: number; reason: string }>;
+  rejectedCount: number;
+}
+
+/** «Мої авто» особистого кабінету */
+export interface UserCar {
+  id: number;
+  modificationId: number | null;
+  title: string | null;
+  vin: string | null;
+  catalogLabel: string | null;
 }
 
 export interface Slot {
@@ -477,7 +759,7 @@ export interface Supplier {
   website: string | null;
   description: string | null;
   /** feed — прайс із цінами; link — лише посилання «Знайти на сайті»; demo — тестові дані */
-  connector: 'demo' | 'feed' | 'link' | 'api';
+  connector: 'demo' | 'feed' | 'link' | 'api' | 'stock';
   apiConfig: SupplierApiConfig | null;
   feedUrl: string | null;
   feedFormat: FeedFormat;
@@ -576,6 +858,8 @@ export interface NotifySettings {
   newBookingSms: boolean;
   smsPhone: string | null;
   clientSms: boolean;
+  /** Постачальник: товар закінчується → Telegram. Не задано — увімкнено */
+  lowStockTelegram?: boolean;
 }
 
 export interface NotifyState {
@@ -584,7 +868,7 @@ export interface NotifyState {
   sms: { mode: 'live' | 'mock' };
 }
 
-export type NotifyEvent = 'booking_new' | 'booking_confirmed' | 'booking_cancelled' | 'test' | 'telegram_linked';
+export type NotifyEvent = 'booking_new' | 'booking_confirmed' | 'booking_cancelled' | 'test' | 'telegram_linked' | 'stock_low';
 
 export interface NotificationItem {
   id: number;
@@ -663,4 +947,248 @@ export interface TecDocStatus {
   message: string;
   enrichedArticles: number;
   linkages: number;
+}
+
+// ===================== Склад постачальника =====================
+
+/** ok — в наявності; low — закінчується; out — немає в наявності */
+export type StockState = 'ok' | 'low' | 'out';
+/** Фільтр списку складу; attention — закінчується або немає */
+export type StockFilter = StockState | 'attention';
+export type StockMovementKind = 'receipt' | 'sale' | 'return' | 'writeoff' | 'count';
+/** Режим сканування: прихід, видача (продаж), інвентаризація, пошук */
+export type StockScanMode = 'receipt' | 'issue' | 'count' | 'find';
+
+export interface StockItem {
+  id: number;
+  articleId: number;
+  brand: string;
+  number: string;
+  name: string;
+  partTypeName: string;
+  qtyOnHand: number;
+  qtyReserved: number;
+  /** Залишок мінус резерв */
+  available: number;
+  minQty: number;
+  state: StockState;
+  costUah: number | null;
+  priceUah: number;
+  location: string | null;
+  barcodes: string[];
+  /** Внутрішній код для власної етикетки (QR чи Code 128) */
+  code: string;
+  updatedAt: string;
+}
+
+export interface StockItemFields {
+  priceUah: number;
+  costUah: number | null;
+  minQty: number;
+  location: string | null;
+}
+
+export interface StockBarcode {
+  id: number;
+  code: string;
+  symbology: string;
+}
+
+export interface StockMovement {
+  id: number;
+  kind: StockMovementKind;
+  /** Зі знаком: + надходження, − видача */
+  qty: number;
+  qtyAfter: number;
+  comment: string | null;
+  orderId: number | null;
+  userName: string | null;
+  createdAt: string;
+}
+
+/** Деталь каталогу для зіставлення з рядком імпорту чи нової позиції */
+export interface StockArticleMatch {
+  id: number;
+  brand: string;
+  number: string;
+  name: string;
+  partTypeName: string;
+  /** Уже є на складі */
+  stockItemId: number | null;
+}
+
+export interface StockImportLine {
+  brand: string | null;
+  number: string;
+  name: string | null;
+  priceUah: number;
+  quantity: number | null;
+  costUah: number | null;
+  minQty: number | null;
+  location: string | null;
+}
+
+export interface StockImportOutcome {
+  created: number;
+  updated: number;
+}
+
+export interface StockFileImportOutcome extends StockImportOutcome {
+  total: number;
+  skipped: number;
+  unmatched: StockImportLine[];
+}
+
+/** Відповідь на скан: невідомий код — не помилка, а found: false */
+export type StockScanResult = { found: false; code: string } | { found: true; item: StockItem; movement: StockMovement | null };
+
+/** «У вас на складі» в картці деталі (лише для постачальника) */
+export interface MyStock {
+  itemId: number;
+  qtyOnHand: number;
+  available: number;
+  location: string | null;
+}
+
+// ---- кошториси СТО ----
+/** draft — чернетка; agreed — погоджено з клієнтом; ordering — замовляємо деталі; in_progress — у роботі */
+export type EstimateStage = 'draft' | 'agreed' | 'ordering' | 'in_progress' | 'done' | 'cancelled';
+export type EstimateLineKind = 'part' | 'labour';
+
+export interface EstimateTotals {
+  /** Деталі за закупівельними цінами */
+  partsCostUah: number;
+  markupUah: number;
+  /** Деталі для клієнта (з націнкою) */
+  partsUah: number;
+  labourUah: number;
+  totalUah: number;
+}
+
+export interface EstimateSummary {
+  id: number;
+  title: string;
+  stage: EstimateStage;
+  markupPct: number;
+  carId: number | null;
+  carTitle: string | null;
+  carPlate: string | null;
+  clientId: number | null;
+  clientName: string | null;
+  createdAt: string;
+  updatedAt: string;
+  totalUah: number;
+}
+
+export interface Estimate {
+  id: number;
+  carId: number | null;
+  clientId: number | null;
+  bookingId: number | null;
+  title: string;
+  stage: EstimateStage;
+  markupPct: number;
+  publicToken: string;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EstimateLine {
+  id: number;
+  kind: EstimateLineKind;
+  articleId: number | null;
+  supplierId: number | null;
+  supplierName: string | null;
+  brand: string | null;
+  number: string | null;
+  name: string;
+  qty: number;
+  /** Деталь — закупівля; робота — ціна для клієнта */
+  unitPriceUah: number;
+  clientUnitPriceUah: number;
+  totalUah: number;
+  position: number;
+}
+
+export interface EstimateDetail {
+  estimate: Estimate;
+  car: { id: number; title: string; plate: string | null; vin: string | null; modificationId: number | null; mileageKm: number | null } | null;
+  client: { id: number; name: string; phone: string | null } | null;
+  lines: EstimateLine[];
+  totals: EstimateTotals;
+  editable: boolean;
+  /** Відповідь «Комплект ТО»: скільки рядків додано і яких деталей не знайшли */
+  added?: number;
+  missing?: string[];
+}
+
+export interface EstimateInput {
+  title?: string | null;
+  notes?: string | null;
+  markupPct?: number;
+  carId?: number | null;
+  clientId?: number | null;
+  bookingId?: number | null;
+}
+
+export interface EstimateLineInput {
+  kind: EstimateLineKind;
+  articleId?: number | null;
+  supplierId?: number | null;
+  name: string;
+  qty: number;
+  unitPriceUah: number;
+}
+
+export interface SupplierOrder {
+  /** null — постачальника не обрано */
+  supplier: { id: number; name: string; phone: string | null; inApp: boolean } | null;
+  lines: Array<{
+    lineId: number;
+    articleId: number | null;
+    brand: string | null;
+    number: string | null;
+    name: string;
+    qty: number;
+    unitPriceUah: number;
+  }>;
+  totalUah: number;
+}
+
+export interface PublicEstimate {
+  station: { name: string; city: string | null; address: string | null; phone: string | null };
+  title: string;
+  stage: EstimateStage;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  car: { title: string; plate: string | null } | null;
+  client: { name: string } | null;
+  lines: Array<{
+    kind: EstimateLineKind;
+    name: string;
+    brand: string | null;
+    number: string | null;
+    qty: number;
+    unitPriceUah: number;
+    totalUah: number;
+  }>;
+  totals: { partsUah: number; labourUah: number; totalUah: number };
+}
+
+export interface MaintenanceKitItem {
+  key: string;
+  label: string;
+  qty: number;
+  note: string | null;
+  article: { id: number; brand: string; number: string; name: string; partTypeName: string; isOem: boolean } | null;
+  offers: Array<{ supplierId: number; supplier: string; priceUah: number; quantity: number; deliveryDays: number }>;
+  alternatives: number;
+}
+
+export interface MaintenanceKit {
+  modificationId: number;
+  fuel: 'petrol' | 'diesel' | 'hybrid' | 'electric';
+  items: MaintenanceKitItem[];
 }

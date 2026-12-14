@@ -85,7 +85,7 @@ export function PricingTab({ token }: { token: string }) {
 
       <div className="space-y-4">
         <Card className="space-y-4 p-5">
-          <h2 className="font-semibold">СТО й магазини</h2>
+          <h2 className="font-semibold">СТО й постачальники</h2>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Підписка, ₴">
               <Input

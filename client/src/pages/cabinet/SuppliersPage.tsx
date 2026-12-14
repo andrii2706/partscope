@@ -29,9 +29,41 @@ function SyncStatus({ s }: { s: Supplier }) {
   );
 }
 
+type SharedList = 'catalog' | 'marketplace';
+
+/** Спільні постачальники (каталог платформи, склади постачальників PartScope): лише ввімкнути чи вимкнути в себе */
+function SharedSuppliers({ list, onToggle }: { list: Supplier[]; onToggle: (s: Supplier, enabled: boolean) => void }) {
+  return (
+    <div className="divide-y divide-line overflow-hidden rounded-xl bg-white ring-1 ring-line">
+      {list.map((s) => (
+        <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-stone-50">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`font-medium ${s.enabled ? '' : 'text-muted'}`}>{s.name}</span>
+              {s.city && <span className="text-xs text-muted">{s.city}</span>}
+              {s.isDemo && <Badge>демо</Badge>}
+              {s.connector === 'link' && <Badge>посилання на сайт</Badge>}
+            </div>
+            {s.description && <div className="text-xs text-muted">{s.description}</div>}
+            {s.connector === 'link' ? (
+              <div className="text-xs text-muted">
+                Хочете бачити тут свої ціни {s.name}? Підключіть прайс від менеджера магазину: «Підключити постачальника» → {s.name}.
+              </div>
+            ) : (
+              <SyncStatus s={s} />
+            )}
+          </div>
+          <Toggle checked={s.enabled} label={s.enabled ? 'Вимкнути' : 'Увімкнути'} onChange={(v) => onToggle(s, v)} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function SuppliersPage() {
   const [data, setData] = useState<{
     catalog: Supplier[];
+    marketplace: Supplier[];
     own: Supplier[];
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +95,11 @@ export default function SuppliersPage() {
     }
   };
 
+  const toggle = (list: SharedList) => async (s: Supplier, enabled: boolean) => {
+    setData((d) => d && { ...d, [list]: d[list].map((x) => (x.id === s.id ? { ...x, enabled } : x)) });
+    await api.station.setSupplierEnabled(s.id, enabled).catch(() => load());
+  };
+
   if (!data) return error ? <ErrorNote>{error}</ErrorNote> : <Spinner />;
 
   return (
@@ -71,7 +108,9 @@ export default function SuppliersPage() {
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <h2 className="text-lg font-semibold">Мої постачальники</h2>
-            <p className="text-sm text-muted">Підключіть базу свого постачальника — його ціни й наявність з’являться в пошуку лише для вашого СТО.</p>
+            <p className="text-sm text-muted">
+              Підключіть базу свого постачальника — його ціни й наявність з’являться в пошуку лише для вашого кабінету.
+            </p>
           </div>
           <Button variant="primary" icon={<PlusIcon />} onClick={() => setForm({ open: true, s: null })}>
             Підключити постачальника
@@ -148,44 +187,21 @@ export default function SuppliersPage() {
             Список, який пропонує PartScope. Вимкніть тих, з ким не працюєте, — їхні ціни зникнуть з вашого пошуку.
           </p>
         </div>
-        <div className="divide-y divide-line overflow-hidden rounded-xl bg-white ring-1 ring-line">
-          {data.catalog.map((s) => (
-            <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-stone-50">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className={`font-medium ${s.enabled ? '' : 'text-muted'}`}>{s.name}</span>
-                  {s.city && <span className="text-xs text-muted">{s.city}</span>}
-                  {s.isDemo && <Badge>демо</Badge>}
-                  {s.connector === 'link' && <Badge>посилання на сайт</Badge>}
-                </div>
-                {s.description && <div className="text-xs text-muted">{s.description}</div>}
-                {s.connector === 'link' ? (
-                  <div className="text-xs text-muted">
-                    Хочете бачити тут свої ціни {s.name}? Підключіть прайс від менеджера магазину: «Підключити постачальника» → {s.name}.
-                  </div>
-                ) : (
-                  <SyncStatus s={s} />
-                )}
-              </div>
-              <Toggle
-                checked={s.enabled}
-                label={s.enabled ? 'Вимкнути' : 'Увімкнути'}
-                onChange={async (v) => {
-                  setData(
-                    (d) =>
-                      d && {
-                        ...d,
-                        catalog: d.catalog.map((x) => (x.id === s.id ? { ...x, enabled: v } : x)),
-                      },
-                  );
-                  await api.station.setSupplierEnabled(s.id, v).catch(() => load());
-                }}
-              />
-            </div>
-          ))}
-        </div>
+        <SharedSuppliers list={data.catalog} onToggle={toggle('catalog')} />
         {data.catalog.some((s) => s.isDemo) && <Note>Постачальники з позначкою «демо» мають згенеровані ціни — лише для знайомства з сервісом.</Note>}
       </section>
+
+      {data.marketplace.length > 0 && (
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-lg font-semibold">Склади постачальників PartScope</h2>
+            <p className="text-sm text-muted">
+              Постачальники, що ведуть склад у PartScope: їхні залишки й ціни видно в пошуку. Вимкніть тих, з ким не працюєте.
+            </p>
+          </div>
+          <SharedSuppliers list={data.marketplace} onToggle={toggle('marketplace')} />
+        </section>
+      )}
 
       <Modal
         open={form.open}

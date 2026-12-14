@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { Db } from '../db/client.js';
 import { DEFAULT_NOTIFY } from '../db/schema.js';
+import { Notifier } from './notifier.js';
 import { zonedToUtc } from '../lib/time.js';
 import { createChannels, MockChannel, TelegramApi, TelegramChannel, TurboSmsChannel } from './channels.js';
 import {
@@ -8,6 +10,7 @@ import {
   normalizeUaPhone,
   parseButtonData,
   parseStartCommand,
+  planLowStock,
   planNewBooking,
   planStatusChange,
   planTest,
@@ -71,6 +74,17 @@ describe('план сповіщень', () => {
     expect(m!.text).toContain('Іван · 067 111 22 33');
     expect(m!.text).toContain('https://partscope.ua/cabinet?date=2026-11-19');
     expect(m!.buttons?.map((b) => b.action)).toEqual(['confirm', 'cancel']);
+  });
+
+  it('поломка: у Telegram — «Поломка» й опис клієнта, пробіг', () => {
+    const [m] = planNewBooking(station, { ...booking, kind: 'repair', problem: 'граната ліва стукає', mileageKm: 182000 }, '');
+    expect(m!.text).toContain('🔧 Поломка: граната ліва стукає');
+    expect(m!.text).toContain('Пробіг: 182 000 км');
+  });
+
+  it('планове ТО: у Telegram — «Планове ТО»', () => {
+    const [m] = planNewBooking(station, { ...booking, kind: 'maintenance' }, '');
+    expect(m!.text).toContain('🛠 Планове ТО');
   });
 
   it('+ SMS на телефон СТО, якщо увімкнено', () => {
@@ -205,5 +219,81 @@ describe('вибір каналів', () => {
     const r = await new MockChannel('sms', (l) => lines.push(l)).send('380671112233', { text: 'a\nb' });
     expect(r.externalId).toMatch(/^mock-/);
     expect(lines[0]).toBe('[мок sms → 380671112233] a ⏎ b');
+  });
+});
+
+describe('сповіщення «товар закінчується»', () => {
+  const pads = { brand: 'TRW', number: 'GDB1550', name: 'Колодки гальмівні', available: 1, minQty: 3 };
+
+  it('Telegram-чату постачальника', () => {
+    const [m, ...rest] = planLowStock(station, [pads], 'https://partscope.ua');
+    expect(rest).toHaveLength(0);
+    expect(m).toMatchObject({ event: 'stock_low', channel: 'telegram', audience: 'station', recipient: '12345' });
+  });
+
+  it('пише позицію, залишок і мінімум', () => {
+    const [m] = planLowStock(station, [pads], 'https://partscope.ua');
+    expect(m!.text).toContain('TRW GDB1550 — Колодки гальмівні: лишилось 1 шт (мінімум 3)');
+  });
+
+  it('нуль — «немає в наявності»', () => {
+    const [m] = planLowStock(station, [{ ...pads, available: 0 }], '');
+    expect(m!.text).toContain('немає в наявності (мінімум 3)');
+  });
+
+  it('посилання на склад з фільтром «Дозамовити» (закінчується або немає)', () => {
+    const [m] = planLowStock(station, [pads], 'https://partscope.ua');
+    expect(m!.text).toContain('https://partscope.ua/cabinet/stock?state=attention');
+  });
+
+  it('багато позицій — одним повідомленням із «і ще N»', () => {
+    const many = Array.from({ length: 13 }, (_, i) => ({ ...pads, number: `N${i}` }));
+    const plan = planLowStock(station, many, '');
+    expect(plan).toHaveLength(1);
+    expect(plan[0]!.text).toContain('і ще 3');
+  });
+
+  it('вимкнено в налаштуваннях — не надсилаємо', () => {
+    const off = { ...station, notify: { ...DEFAULT_NOTIFY, lowStockTelegram: false } };
+    expect(planLowStock(off, [pads], '')).toEqual([]);
+  });
+
+  it('старі налаштування без цього поля — надсилаємо', () => {
+    const legacy = { ...station, notify: { newBookingTelegram: false, newBookingSms: false, smsPhone: null, clientSms: false } };
+    expect(planLowStock(legacy, [pads], '')).toHaveLength(1);
+  });
+
+  it('Telegram не підключено — нікуди', () => {
+    expect(planLowStock({ ...station, telegramChatId: null }, [pads], '')).toEqual([]);
+  });
+
+  it('нічого не закінчилось — нічого не надсилаємо', () => {
+    expect(planLowStock(station, [], '')).toEqual([]);
+  });
+});
+
+describe('тексти Telegram для постачальника', () => {
+  it('тестове повідомлення говорить про залишки, а не про записи', () => {
+    const [m] = planTest({ ...station, kind: 'shop' });
+    expect(m!.text).toContain('товар закінчується');
+  });
+
+  it('для СТО — про нові онлайн-записи', () => {
+    const [m] = planTest({ ...station, kind: 'sto' });
+    expect(m!.text).toContain('нові онлайн-записи');
+  });
+});
+
+describe('Notifier: прив’язка Telegram', () => {
+  it('постачальнику пояснює, що приходитиме про залишки', async () => {
+    const sent: string[] = [];
+    const s = { id: 20, kind: 'shop', name: 'Деталь', telegramChatId: '555', notify: DEFAULT_NOTIFY };
+    const db = {
+      select: () => ({ from: () => ({ where: async () => [s] }) }),
+      insert: () => ({ values: async () => {} }),
+    } as unknown as Db;
+    const channels = { telegram: new MockChannel('telegram', (l) => sent.push(l)), sms: new MockChannel('sms', () => {}), telegramApi: null };
+    await new Notifier(db, channels, '').telegramLinked(20);
+    expect(sent[0]).toContain('товар закінчується');
   });
 });

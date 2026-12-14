@@ -1,23 +1,24 @@
-import { background } from '../runtime.js';
 import { adapterFor } from '../suppliers/api/adapters.js';
-import { and, asc, desc, eq, gte, ilike, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, ne, or, sql, type SQL } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireAuth, requireOwner } from '../auth/session.js';
-import { createBookingSafely, slotsForDay, SlotTakenError, stationToday } from '../booking/slots.js';
+import { requireAuth, requireOwner, requireStationKind } from '../auth/session.js';
+import { slotsForDay } from '../booking/slots.js';
 import type { Db } from '../db/client.js';
-import { bookings, cars, offers, stations, stationSuppliers, suppliers, users } from '../db/schema.js';
+import { bookings, cars, offers, stations, stationSuppliers, suppliers, users, WAREHOUSE_CONNECTOR } from '../db/schema.js';
+import { findClientIdByPhone, findOwnedClient } from '../clients/clientService.js';
+import { normalizePhone } from '../lib/phone.js';
+import { updateWarehouseProfile } from '../stock/warehouse.js';
+import { canToggleSupplier, supplierScopeRow } from '../suppliers/scope.js';
 import { decryptJson, encryptJson, hashPassword } from '../lib/crypto.js';
-import { setBookingStatus, type Notifier } from '../notify/notifier.js';
+import { bookingRoutes, type BookingDeps } from './bookingRoutes.js';
 import { validateSearchUrl } from '../suppliers/stores.js';
-import { addDays, zonedToUtc } from '../lib/time.js';
 import { assertPublicUrl, downloadFeed, FEED_FORMATS, guessMapping, parseFeed, syncSupplier, toFeedLines, type FeedAuth } from '../suppliers/feed.js';
 import { HttpError, parse } from './util.js';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const time = z.string().regex(/^\d{2}:\d{2}$/, 'час у форматі ГГ:ХХ');
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'дата у форматі РРРР-ММ-ДД');
-const phone = z.string().trim().min(5, 'вкажіть телефон').max(40);
 
 const workHoursSchema = z.record(
   z.enum(['1', '2', '3', '4', '5', '6', '7']),
@@ -36,8 +37,10 @@ const carSchema = z.object({
   mileageKm: z.number().int().min(0).max(5_000_000).optional().nullable(),
   ownerName: z.string().trim().max(80).optional().nullable(),
   ownerPhone: z.string().trim().max(40).optional().nullable(),
+  clientId: z.number().int().positive().optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
 });
+type CarInput = z.infer<typeof carSchema>;
 
 const authSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }),
@@ -73,9 +76,17 @@ export const searchUrlSchema = z
   });
 
 /** API постачальника: запит ціни за номером ({number}, {brand}) і де в JSON-відповіді потрібні поля */
-const fieldPath = z.string().trim().max(120).optional().transform((v) => v || undefined);
+const fieldPath = z
+  .string()
+  .trim()
+  .max(120)
+  .optional()
+  .transform((v) => v || undefined);
 export const apiConfigSchema = z.object({
-  adapter: z.string().regex(/^[a-z0-9-]{2,40}$/).default('generic-json'),
+  adapter: z
+    .string()
+    .regex(/^[a-z0-9-]{2,40}$/)
+    .default('generic-json'),
   method: z.enum(['GET', 'POST']).default('GET'),
   url: z
     .string()
@@ -83,7 +94,12 @@ export const apiConfigSchema = z.object({
     .max(2000)
     .refine((v) => URL.canParse(v.replaceAll('{number}', 'X').replaceAll('{brand}', 'X')), 'некоректна адреса API')
     .refine((v) => v.startsWith('https://') || v.startsWith('http://'), 'адреса має починатися з https://'),
-  body: z.string().max(4000).optional().nullable().transform((v) => v || undefined),
+  body: z
+    .string()
+    .max(4000)
+    .optional()
+    .nullable()
+    .transform((v) => v || undefined),
   itemsPath: fieldPath,
   fields: z.object({ brand: fieldPath, number: fieldPath, name: fieldPath, price: fieldPath, quantity: fieldPath, delivery: fieldPath }),
   priceFactor: z.number().positive().max(1000).optional(),
@@ -163,12 +179,35 @@ function publicSupplier(s: typeof suppliers.$inferSelect) {
   return { ...rest, hasCredentials: !!credentialsEnc };
 }
 
-export function stationRoutes(db: Db, notifier: Notifier | null = null): Router {
+const notWarehouse = ne(suppliers.connector, WAREHOUSE_CONNECTOR);
+
+const MIN_PHONE_SEARCH_DIGITS = 3;
+
+/** Модель, номер, VIN, власник; телефон — за цифрами, бо збережений нормалізованим (+380…) */
+function carSearch(q: string): SQL {
+  const like = `%${q}%`;
+  const conditions = [
+    ilike(cars.title, like),
+    ilike(cars.plate, like),
+    ilike(cars.vin, like),
+    ilike(cars.ownerName, like),
+    ilike(cars.ownerPhone, like),
+  ];
+  const digits = q.replace(/\D/g, '');
+  if (digits.length >= MIN_PHONE_SEARCH_DIGITS) conditions.push(sql`regexp_replace(${cars.ownerPhone}, '[^0-9]', '', 'g') like ${`%${digits}%`}`);
+  return or(...conditions)!;
+}
+
+/** Авто клієнтів, записи та вільні години — робота СТО, кабінету постачальника вони не потрібні */
+const STO_ONLY_PATHS = ['/cars', '/bookings', '/slots'];
+
+export function stationRoutes(db: Db, deps: BookingDeps = {}): Router {
   const r = Router();
   r.use(requireAuth);
+  r.use(STO_ONLY_PATHS, requireStationKind('sto'));
   const sid = (req: Express.Request) => req.auth!.stationId!;
 
-  // ===================== СТО =====================
+  // ===================== Кабінет: профіль і працівники =====================
 
   r.get('/', async (req, res) => {
     const [station] = await db
@@ -202,6 +241,7 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
       .set(body)
       .where(eq(stations.id, sid(req)))
       .returning();
+    await updateWarehouseProfile(db, sid(req), body);
     const { telegramLinkCode, ...rest } = station!;
     res.json(rest);
   });
@@ -254,15 +294,36 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
       join vehicle_makes mk on mk.id = md.make_id
       where vm.id = "cars"."modification_id")`;
 
+  async function currentCarClientId(req: Express.Request, carId: number): Promise<number | null> {
+    const [car] = await db
+      .select({ clientId: cars.clientId })
+      .from(cars)
+      .where(and(eq(cars.id, carId), eq(cars.stationId, sid(req))));
+    return car?.clientId ?? null;
+  }
+
+  /** clientId не передали: авто лишається за своїм клієнтом, інакше шукаємо клієнта за телефоном власника. null — явно без клієнта */
+  async function resolveCarClientId(req: Express.Request, car: CarInput, carId?: number): Promise<number | null> {
+    if (car.clientId !== undefined) return car.clientId;
+    const current = carId ? await currentCarClientId(req, carId) : null;
+    if (current) return current;
+    const phone = normalizePhone(car.ownerPhone);
+    return phone ? findClientIdByPhone(db, sid(req), phone) : null;
+  }
+
+  /** Клієнт авто має бути з цього кабінету; ім'я й телефон власника авто беремо з його картки (картка без телефону набраний не стирає) */
+  async function withClientOwner(req: Express.Request, car: CarInput, carId?: number): Promise<CarInput> {
+    const clientId = await resolveCarClientId(req, car, carId);
+    if (!clientId) return car;
+    const client = await findOwnedClient(db, sid(req), clientId);
+    if (!client) throw new HttpError(404, 'Клієнта не знайдено');
+    return { ...car, clientId, ownerName: client.name, ownerPhone: client.phone ?? car.ownerPhone };
+  }
+
   r.get('/cars', async (req, res) => {
     const { q } = parse(z.object({ q: z.string().trim().max(100).optional() }), req.query);
     const conds = [eq(cars.stationId, sid(req))];
-    if (q) {
-      const like = `%${q}%`;
-      conds.push(
-        or(ilike(cars.title, like), ilike(cars.plate, like), ilike(cars.vin, like), ilike(cars.ownerName, like), ilike(cars.ownerPhone, like))!,
-      );
-    }
+    if (q) conds.push(carSearch(q));
     const rows = await db
       .select({
         id: cars.id,
@@ -273,6 +334,7 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
         mileageKm: cars.mileageKm,
         ownerName: cars.ownerName,
         ownerPhone: cars.ownerPhone,
+        clientId: cars.clientId,
         modificationId: cars.modificationId,
         catalogLabel: carLabel,
         nextBooking: sql<
@@ -302,7 +364,7 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
   });
 
   r.post('/cars', async (req, res) => {
-    const body = parse(carSchema, req.body);
+    const body = await withClientOwner(req, parse(carSchema, req.body));
     const [car] = await db
       .insert(cars)
       .values({ ...body, stationId: sid(req) })
@@ -312,7 +374,7 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
 
   r.put('/cars/:id', async (req, res) => {
     const { id } = parse(idParam, req.params);
-    const body = parse(carSchema, req.body);
+    const body = await withClientOwner(req, parse(carSchema, req.body), id);
     const [car] = await db
       .update(cars)
       .set(body)
@@ -334,148 +396,50 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
 
   // ===================== Записи =====================
 
-  async function loadStation(req: Express.Request) {
+  r.use('/bookings', bookingRoutes(db, deps));
+
+  r.get('/slots', async (req, res) => {
     const [station] = await db
       .select()
       .from(stations)
       .where(eq(stations.id, sid(req)));
-    return station!;
-  }
-
-  r.get('/bookings', async (req, res) => {
-    const station = await loadStation(req);
-    const q = parse(z.object({ from: date.optional(), days: z.coerce.number().int().min(1).max(62).default(7) }), req.query);
-    const from = q.from ?? stationToday(station);
-    const rows = await db
-      .select({
-        booking: bookings,
-        carTitle: cars.title,
-        carPlate: cars.plate,
-      })
-      .from(bookings)
-      .leftJoin(cars, eq(cars.id, bookings.carId))
-      .where(
-        and(
-          eq(bookings.stationId, station.id),
-          gte(bookings.startAt, zonedToUtc(from, '00:00', station.timezone)),
-          lt(bookings.startAt, zonedToUtc(addDays(from, q.days), '00:00', station.timezone)),
-        ),
-      )
-      .orderBy(asc(bookings.startAt));
-    res.json(rows.map((r) => ({ ...r.booking, carTitle: r.carTitle, carPlate: r.carPlate })));
-  });
-
-  r.get('/slots', async (req, res) => {
-    const station = await loadStation(req);
     const q = parse(z.object({ date }), req.query);
-    res.json({ date: q.date, slots: await slotsForDay(db, station, q.date, { forClients: false }) });
-  });
-
-  r.post('/bookings', async (req, res) => {
-    const station = await loadStation(req);
-    const body = parse(
-      z.object({
-        date,
-        time,
-        durationMinutes: z.number().int().min(15).max(600).optional(),
-        carId: z.number().int().positive().optional().nullable(),
-        clientName: z.string().trim().min(2, 'вкажіть ім’я клієнта').max(80),
-        clientPhone: phone,
-        carText: z.string().trim().max(120).optional().nullable(),
-        comment: z.string().trim().max(1000).optional().nullable(),
-        /** Працівник може записати понад кількість постів (напр. коротка робота) */
-        allowOverbook: z.boolean().default(false),
-      }),
-      req.body,
-    );
-    if (body.carId) {
-      const [car] = await db
-        .select({ id: cars.id })
-        .from(cars)
-        .where(and(eq(cars.id, body.carId), eq(cars.stationId, station.id)));
-      if (!car) throw new HttpError(400, 'Авто не знайдено');
-    }
-    const startAt = zonedToUtc(body.date, body.time, station.timezone);
-    const endAt = new Date(startAt.getTime() + (body.durationMinutes ?? station.slotMinutes) * 60_000);
-    try {
-      const booking = await createBookingSafely(
-        db,
-        station.id,
-        {
-          carId: body.carId ?? null,
-          clientName: body.clientName,
-          clientPhone: body.clientPhone,
-          carText: body.carText,
-          comment: body.comment,
-          startAt,
-          endAt,
-          status: 'confirmed',
-          source: 'manual',
-        },
-        { enforceCapacity: !body.allowOverbook },
-      );
-      // Клієнту — SMS «вас записано» (якщо СТО увімкнуло SMS клієнтам)
-      if (notifier) background(notifier.bookingStatusChanged(booking.id, 'confirmed'), 'сповіщення');
-      res.status(201).json(booking);
-    } catch (err) {
-      if (err instanceof SlotTakenError) throw new HttpError(409, 'На цей час усі пости зайняті. Оберіть інший час або позначте «понад ліміт».');
-      throw err;
-    }
-  });
-
-  r.patch('/bookings/:id', async (req, res) => {
-    const { id } = parse(idParam, req.params);
-    const body = parse(
-      z.object({
-        status: z.enum(['new', 'confirmed', 'done', 'cancelled']).optional(),
-        carId: z.number().int().positive().nullable().optional(),
-        comment: z.string().trim().max(1000).nullable().optional(),
-      }),
-      req.body,
-    );
-    const b = await setBookingStatus(db, notifier, sid(req), id, body);
-    if (!b) throw new HttpError(404, 'Запис не знайдено');
-    res.json(b);
-  });
-
-  /** Створити картку авто із запису клієнта (онлайн-запис → база авто) */
-  r.post('/bookings/:id/create-car', async (req, res) => {
-    const { id } = parse(idParam, req.params);
-    const [b] = await db
-      .select()
-      .from(bookings)
-      .where(and(eq(bookings.id, id), eq(bookings.stationId, sid(req))));
-    if (!b) throw new HttpError(404, 'Запис не знайдено');
-    if (b.carId) throw new HttpError(400, 'Запис уже прив’язаний до авто');
-    const car = await db.transaction(async (tx) => {
-      const [c] = await tx
-        .insert(cars)
-        .values({ stationId: b.stationId, title: b.carText || 'Авто клієнта', ownerName: b.clientName, ownerPhone: b.clientPhone })
-        .returning();
-      await tx.update(bookings).set({ carId: c!.id }).where(eq(bookings.id, b.id));
-      return c!;
-    });
-    res.status(201).json(car);
+    res.json({ date: q.date, slots: await slotsForDay(db, station!, q.date, { forClients: false }) });
   });
 
   // ===================== Постачальники =====================
 
+  /** Власний постачальник кабінету, якого можна редагувати; склад кабінету ведеться в розділі «Склад» */
+  const ownEditableSupplier = (req: Express.Request, id: number) =>
+    and(eq(suppliers.id, id), eq(suppliers.stationId, sid(req)), eq(suppliers.kind, 'custom'), notWarehouse);
+
   r.get('/suppliers', async (req, res) => {
     const stationId = sid(req);
     const offerCount = sql<number>`(select count(*)::int from offers o where o.supplier_id = "suppliers"."id")`;
+    const enabledHere = and(eq(stationSuppliers.supplierId, suppliers.id), eq(stationSuppliers.stationId, stationId));
     const catalog = await db
       .select({ supplier: suppliers, enabled: stationSuppliers.enabled, offerCount })
       .from(suppliers)
-      .leftJoin(stationSuppliers, and(eq(stationSuppliers.supplierId, suppliers.id), eq(stationSuppliers.stationId, stationId)))
+      .leftJoin(stationSuppliers, enabledHere)
       .where(eq(suppliers.kind, 'catalog'))
+      .orderBy(asc(suppliers.name));
+    // Склади інших постачальників PartScope: їхні залишки й ціни в пошуку, як у каталогу
+    const marketplace = await db
+      .select({ supplier: suppliers, enabled: stationSuppliers.enabled, offerCount })
+      .from(suppliers)
+      .innerJoin(stations, and(eq(stations.id, suppliers.stationId), eq(stations.kind, 'shop')))
+      .leftJoin(stationSuppliers, enabledHere)
+      .where(and(eq(suppliers.connector, WAREHOUSE_CONNECTOR), ne(suppliers.stationId, stationId)))
       .orderBy(asc(suppliers.name));
     const own = await db
       .select({ supplier: suppliers, offerCount })
       .from(suppliers)
-      .where(and(eq(suppliers.kind, 'custom'), eq(suppliers.stationId, stationId)))
+      .where(and(eq(suppliers.kind, 'custom'), eq(suppliers.stationId, stationId), notWarehouse))
       .orderBy(asc(suppliers.name));
+    const shared = (c: (typeof catalog)[number]) => ({ ...publicSupplier(c.supplier), enabled: c.enabled ?? true, offerCount: c.offerCount });
     res.json({
-      catalog: catalog.map((c) => ({ ...publicSupplier(c.supplier), enabled: c.enabled ?? true, offerCount: c.offerCount })),
+      catalog: catalog.map(shared),
+      marketplace: marketplace.map(shared),
       own: own.map((c) => ({ ...publicSupplier(c.supplier), enabled: true, offerCount: c.offerCount })),
     });
   });
@@ -483,8 +447,8 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
   r.put('/suppliers/:id/enabled', async (req, res) => {
     const { id } = parse(idParam, req.params);
     const { enabled } = parse(z.object({ enabled: z.boolean() }), req.body);
-    const [s] = await db.select({ kind: suppliers.kind }).from(suppliers).where(eq(suppliers.id, id));
-    if (!s || s.kind !== 'catalog') throw new HttpError(404, 'Постачальника не знайдено в каталозі');
+    const s = await supplierScopeRow(db, id);
+    if (!s || !canToggleSupplier(s, sid(req))) throw new HttpError(404, 'Постачальника не знайдено в каталозі');
     await db
       .insert(stationSuppliers)
       .values({ stationId: sid(req), supplierId: id, enabled })
@@ -572,33 +536,23 @@ export function stationRoutes(db: Db, notifier: Notifier | null = null): Router 
     const { auth, ...rest } = body;
     const set: Partial<typeof suppliers.$inferInsert> = { ...rest };
     if (auth) set.credentialsEnc = auth.type === 'none' ? null : encryptJson(auth);
+    const [s] = await db.update(suppliers).set(set).where(ownEditableSupplier(req, id)).returning();
+    if (!s) throw new HttpError(404, 'Постачальника не знайдено');
     // Перейшли на «лише посилання» — старі ціни з прайсу більше не актуальні
     if (rest.connector === 'link') await db.delete(offers).where(eq(offers.supplierId, id));
-    const [s] = await db
-      .update(suppliers)
-      .set(set)
-      .where(and(eq(suppliers.id, id), eq(suppliers.stationId, sid(req)), eq(suppliers.kind, 'custom')))
-      .returning();
-    if (!s) throw new HttpError(404, 'Постачальника не знайдено');
     res.json(publicSupplier(s));
   });
 
   r.delete('/suppliers/:id', async (req, res) => {
     const { id } = parse(idParam, req.params);
-    const deleted = await db
-      .delete(suppliers)
-      .where(and(eq(suppliers.id, id), eq(suppliers.stationId, sid(req)), eq(suppliers.kind, 'custom')))
-      .returning({ id: suppliers.id });
+    const deleted = await db.delete(suppliers).where(ownEditableSupplier(req, id)).returning({ id: suppliers.id });
     if (!deleted.length) throw new HttpError(404, 'Постачальника не знайдено');
     res.json({ ok: true });
   });
 
   r.post('/suppliers/:id/sync', async (req, res) => {
     const { id } = parse(idParam, req.params);
-    const [s] = await db
-      .select({ id: suppliers.id })
-      .from(suppliers)
-      .where(and(eq(suppliers.id, id), eq(suppliers.stationId, sid(req))));
+    const [s] = await db.select({ id: suppliers.id }).from(suppliers).where(ownEditableSupplier(req, id));
     if (!s) throw new HttpError(404, 'Постачальника не знайдено');
     try {
       res.json(await syncSupplier(db, id));

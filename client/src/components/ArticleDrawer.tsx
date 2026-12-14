@@ -6,7 +6,7 @@ import { useCart } from '../lib/cart';
 import { deliveryLabel, formatPrice, partTitle, positionLabel, prodRangeLabel, years } from '../lib/format';
 import { useToast } from '../lib/toast';
 import { useVehicle } from '../lib/vehicle';
-import type { ArticleDetail, DiagramView, TecDocVehicle } from '../types';
+import type { ArticleDetail, DiagramView, MyStock, OfferOrigin, TecDocVehicle } from '../types';
 import { DiagramCaption, DiagramViewer } from './DiagramViewer';
 import { CartIcon, CheckIcon, DiagramIcon } from './icons';
 import { Badge, Button, ErrorNote, Modal, Note, Spinner } from './ui';
@@ -76,6 +76,25 @@ function DiagramSection({ articleId }: { articleId: number }) {
       />
       <DiagramCaption d={d} />
     </div>
+  );
+}
+
+/** Підпис біля ціни: чий це постачальник для того, хто дивиться */
+const ORIGIN_NOTE: Partial<Record<OfferOrigin, string>> = {
+  own: 'ваш постачальник',
+  ownStock: 'ваш склад',
+  marketplace: 'склад постачальника',
+};
+
+/** Кабінет постачальника: скільки цієї деталі у нього на складі */
+function MyStockNote({ stock }: { stock: MyStock | null | undefined }) {
+  if (stock === undefined) return null;
+  if (!stock) return <p className="text-sm text-muted">○ На вашому складі цієї деталі немає</p>;
+  return (
+    <p className={`flex items-center gap-1.5 text-sm font-medium ${stock.available > 0 ? 'text-ok' : 'text-red-600'}`}>
+      <span aria-hidden>{stock.available > 0 ? '●' : '○'}</span>У вас на складі: {stock.available} шт
+      {stock.location && <span className="font-normal text-muted"> · {stock.location}</span>}
+    </p>
   );
 }
 
@@ -211,6 +230,7 @@ export function ArticleDrawer({ id, onClose, onOpen }: { id: number | null; onCl
               </p>
             )}
             {fitsCurrent === false && <p className="text-sm text-warn">Сумісність із {vehicle!.label} не підтверджено</p>}
+            {user?.stationKind === 'shop' && <MyStockNote stock={data.myStock} />}
           </div>
 
           <section>
@@ -229,7 +249,7 @@ export function ArticleDrawer({ id, onClose, onOpen }: { id: number | null; onCl
                   >
                     <span className="min-w-0">
                       <span className="font-medium">{o.supplier}</span>
-                      {o.supplierKind === 'custom' && <span className="ml-2 text-xs text-muted">ваш постачальник</span>}
+                      {o.origin && ORIGIN_NOTE[o.origin] && <span className="ml-2 text-xs text-muted">{ORIGIN_NOTE[o.origin]}</span>}
                       <span className={`block text-xs ${o.quantity > 0 ? 'text-muted' : 'text-red-600'}`}>
                         {o.quantity > 0 ? `${o.quantity} шт. · ${deliveryLabel(o.deliveryDays)}` : 'немає в наявності'}
                       </span>

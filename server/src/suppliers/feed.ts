@@ -295,18 +295,30 @@ const GUESS: Record<keyof Omit<FeedMapping, 'delimiter' | 'itemsPath'>, string[]
 };
 
 export function guessMapping(columns: string[]): FeedMapping {
-  const folded = columns.map((c) => ({ c, f: foldText(c).replace(/\s+/g, '_') }));
   const out: FeedMapping = {};
   for (const [field, variants] of Object.entries(GUESS) as Array<[keyof typeof GUESS, string[]]>) {
-    const hit =
-      folded.find(({ f }) => variants.some((v) => f === foldText(v).replace(/\s+/g, '_'))) ??
-      folded.find(({ f }) => variants.some((v) => f.includes(foldText(v))));
-    if (hit) out[field] = hit.c;
+    const hit = guessColumn(columns, variants);
+    if (hit) out[field] = hit;
   }
   return out;
 }
 
-function toNumber(v: unknown): number | null {
+const columnKey = (name: string) => foldText(name).replace(/\s+/g, '_');
+
+/** Колонка, назва якої збігається з одним із варіантів: спершу точний збіг, потім входження */
+export function guessColumn(columns: string[], variants: string[]): string | undefined {
+  return exactColumn(columns, variants) ?? partialColumn(columns, variants);
+}
+
+function exactColumn(columns: string[], variants: string[]): string | undefined {
+  return columns.find((c) => variants.some((v) => columnKey(c) === columnKey(v)));
+}
+
+function partialColumn(columns: string[], variants: string[]): string | undefined {
+  return columns.find((c) => variants.some((v) => columnKey(c).includes(foldText(v))));
+}
+
+export function toNumber(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v !== 'string') return null;
   const s = v
@@ -319,7 +331,7 @@ function toNumber(v: unknown): number | null {
 }
 
 /** «>10», «є», «в наявності» → кількість */
-function toQuantity(v: unknown): number {
+export function toQuantity(v: unknown): number {
   const n = toNumber(v);
   if (n !== null) return Math.max(0, Math.floor(n));
   if (typeof v === 'string' && /є|есть|yes|true|так|в наявн|в наличии|\+/i.test(v)) return 1;
@@ -369,6 +381,48 @@ export async function parseFeed(data: Buffer | string, format: FeedFormat, mappi
 
 const brandKey = (b: string) => foldText(b).split(' ')[0] ?? '';
 
+/** Артикул каталогу, з яким можна зіставити рядок прайсу */
+export interface ArticleCandidate {
+  id: number;
+  brand: string;
+  /** Нормалізований номер */
+  nn: string;
+  partTypeId: number;
+  attrs: Record<string, string>;
+}
+
+const LOOKUP_CHUNK = 5000;
+
+/** Артикули каталогу за нормалізованими номерами: номер → кандидати різних брендів */
+export async function findArticlesByNumbers(db: Db, numbers: string[]): Promise<Map<string, ArticleCandidate[]>> {
+  const byNumber = new Map<string, ArticleCandidate[]>();
+  for (let i = 0; i < numbers.length; i += LOOKUP_CHUNK) {
+    const found = await db
+      .select({ id: articles.id, brand: articles.brand, nn: articles.numberNormalized, partTypeId: articles.partTypeId, attrs: articles.attrs })
+      .from(articles)
+      .where(inArray(articles.numberNormalized, numbers.slice(i, i + LOOKUP_CHUNK)));
+    for (const a of found) byNumber.set(a.nn, [...(byNumber.get(a.nn) ?? []), a]);
+  }
+  return byNumber;
+}
+
+/**
+ * Котрий із кандидатів з тим самим номером — ця деталь.
+ * Бренд у прайсі пишуть по-різному («LEMFORDER», «Lemförder»): порівнюємо перше слово.
+ * Без бренду в прайсі — єдиний кандидат за номером. Якщо каталог будується з прайсів,
+ * інший бренд з тим самим номером — це інша деталь, а не ця.
+ */
+export function pickArticle<T extends Pick<ArticleCandidate, 'brand'>>(
+  line: { brand: string | null },
+  candidates: T[],
+  opts: { catalogFromFeeds: boolean },
+): T | undefined {
+  const sameBrand = line.brand ? candidates.find((a) => brandKey(a.brand) === brandKey(line.brand!)) : undefined;
+  if (sameBrand) return sameBrand;
+  const onlyCandidate = candidates.length === 1 && (!opts.catalogFromFeeds || !line.brand);
+  return onlyCandidate ? candidates[0] : undefined;
+}
+
 export interface SyncResult {
   total: number;
   matched: number;
@@ -402,46 +456,32 @@ export async function applyFeedLines(
   const fillAttrs = new Map<number, Record<string, string>>();
   let unmatchedCount = lines.length - [...byNumber.values()].reduce((n, l) => n + l.length, 0);
 
-  for (let i = 0; i < numbers.length; i += 5000) {
-    const chunk = numbers.slice(i, i + 5000);
-    const found = await db
-      .select({ id: articles.id, brand: articles.brand, nn: articles.numberNormalized, partTypeId: articles.partTypeId, attrs: articles.attrs })
-      .from(articles)
-      .where(inArray(articles.numberNormalized, chunk));
-    const candidates = new Map<string, typeof found>();
-    for (const a of found) candidates.set(a.nn, [...(candidates.get(a.nn) ?? []), a]);
-
-    for (const n of chunk) {
-      const arts = candidates.get(n) ?? [];
-      for (const line of byNumber.get(n)!) {
-        // Бренд у прайсі пишуть по-різному («LEMFORDER», «Lemförder»): порівнюємо перше слово
-        const sameBrand = line.brand ? arts.find((a) => brandKey(a.brand) === brandKey(line.brand!)) : undefined;
-        // Без бренду в прайсі — єдиний кандидат за номером. Якщо каталог будується з прайсів,
-        // інший бренд з тим самим номером — це інша деталь, а не ця.
-        const art = sameBrand ?? (arts.length === 1 && (!catalog || !line.brand) ? arts[0] : undefined);
-        if (!art && catalog && line.brand && line.name) {
-          const key = `${brandKey(line.brand)}|${n}`;
-          const prev = toCreate.get(key);
-          if (!prev || line.price < prev.line.price) toCreate.set(key, { line, nn: n });
-          continue;
-        }
-        if (!art) {
-          unmatchedCount++;
-          if (unmatched.length < 20) unmatched.push([line.brand, line.number].filter(Boolean).join(' '));
-          continue;
-        }
-        // Раніше не розпізнали тип (словник поповнили) — спробуємо ще раз за назвою з прайсу
-        if (catalog?.otherTypeId && art.partTypeId === catalog.otherTypeId && line.name && !retype.has(art.id)) retype.set(art.id, line.name);
-        // Параметри варіанта (шліци, ремонтний розмір…) беремо з назви, якщо в деталі їх ще немає
-        else if (catalog?.variants && line.name && Object.keys(art.attrs ?? {}).length === 0 && !fillAttrs.has(art.id)) {
-          const attrs = catalog.variants(art.partTypeId, line.name);
-          if (Object.keys(attrs).length) fillAttrs.set(art.id, attrs);
-        }
-        const prev = upserts.get(art.id);
-        // Кілька рядків на одну позицію — беремо дешевший
-        if (!prev || line.price < prev.price)
-          upserts.set(art.id, { price: line.price, quantity: line.quantity, deliveryDays: line.deliveryDays ?? 1 });
+  const candidates = await findArticlesByNumbers(db, numbers);
+  for (const n of numbers) {
+    const arts = candidates.get(n) ?? [];
+    for (const line of byNumber.get(n)!) {
+      const art = pickArticle(line, arts, { catalogFromFeeds: !!catalog });
+      if (!art && catalog && line.brand && line.name) {
+        const key = `${brandKey(line.brand)}|${n}`;
+        const prev = toCreate.get(key);
+        if (!prev || line.price < prev.line.price) toCreate.set(key, { line, nn: n });
+        continue;
       }
+      if (!art) {
+        unmatchedCount++;
+        if (unmatched.length < 20) unmatched.push([line.brand, line.number].filter(Boolean).join(' '));
+        continue;
+      }
+      // Раніше не розпізнали тип (словник поповнили) — спробуємо ще раз за назвою з прайсу
+      if (catalog?.otherTypeId && art.partTypeId === catalog.otherTypeId && line.name && !retype.has(art.id)) retype.set(art.id, line.name);
+      // Параметри варіанта (шліци, ремонтний розмір…) беремо з назви, якщо в деталі їх ще немає
+      else if (catalog?.variants && line.name && Object.keys(art.attrs ?? {}).length === 0 && !fillAttrs.has(art.id)) {
+        const attrs = catalog.variants(art.partTypeId, line.name);
+        if (Object.keys(attrs).length) fillAttrs.set(art.id, attrs);
+      }
+      const prev = upserts.get(art.id);
+      // Кілька рядків на одну позицію — беремо дешевший
+      if (!prev || line.price < prev.price) upserts.set(art.id, { price: line.price, quantity: line.quantity, deliveryDays: line.deliveryDays ?? 1 });
     }
   }
 

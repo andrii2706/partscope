@@ -8,6 +8,9 @@ import {
   type TextareaHTMLAttributes,
 } from 'react';
 
+/** Кнопки й поля на телефоні — щонайменше 44 px заввишки */
+export const TOUCH = 'max-sm:h-11';
+
 type Tone = 'neutral' | 'accent' | 'ok' | 'warn' | 'dark' | 'info' | 'danger';
 
 /** Тихі мітки: світлий фон, без рамок і без великих літер */
@@ -87,13 +90,26 @@ export function IconButton({
   );
 }
 
-export function Chip({ active, children, onClick, title }: { active?: boolean; children: ReactNode; onClick?: () => void; title?: string }) {
+export function Chip({
+  active,
+  children,
+  onClick,
+  title,
+  className = '',
+}: {
+  active?: boolean;
+  children: ReactNode;
+  onClick?: () => void;
+  title?: string;
+  className?: string;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
       title={title}
-      className={`rounded-full px-3 py-1.5 text-sm transition-colors duration-150 ${
+      aria-pressed={active}
+      className={`rounded-full px-3 py-1.5 text-sm transition-colors duration-150 ${className} ${
         active ? 'bg-accent-soft text-accent ring-1 ring-accent/30' : 'bg-white text-ink ring-1 ring-line hover:bg-stone-50 hover:ring-stone-300'
       }`}
     >

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'drizzle-orm';
 import type { Db } from './client.js';
+import { pgErrorCode } from './pgError.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // src/db -> ../../drizzle ; dist/db -> ../../drizzle ; у збірці для Vercel шлях задає сама збірка (MIGRATIONS_DIR)
@@ -36,8 +37,7 @@ export async function pendingMigrations(db: Db, folder = MIGRATIONS_FOLDER): Pro
   } catch (err) {
     // Таблиці (чи схеми) міграцій ще немає — не застосовано жодної.
     // Інші помилки (база не запущена, неправильний пароль) — показати як є, а не як «немає міграцій»
-    const e = err as { code?: string; cause?: { code?: string } };
-    const code = e.code ?? e.cause?.code;
+    const code = pgErrorCode(err);
     if (code !== '42P01' && code !== '3F000') throw err;
     last = null;
   }

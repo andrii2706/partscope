@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { bookings, notifications, stations } from '../db/schema.js';
 import type { Channels } from './channels.js';
-import { planNewBooking, planStatusChange, planTest, type PlannedMessage } from './format.js';
+import { planLowStock, planNewBooking, planStatusChange, planTest, telegramPurpose, type LowStockItem, type PlannedMessage } from './format.js';
 
 type Station = typeof stations.$inferSelect;
 type Booking = typeof bookings.$inferSelect;
@@ -62,8 +62,13 @@ export class Notifier {
     });
   }
 
-  async test(stationId: number): Promise<PlannedMessage[]> {
+  private async loadStation(stationId: number): Promise<Station | null> {
     const [s] = await this.db.select().from(stations).where(eq(stations.id, stationId));
+    return s ?? null;
+  }
+
+  async test(stationId: number): Promise<PlannedMessage[]> {
+    const s = await this.loadStation(stationId);
     if (!s) return [];
     const plan = planTest(s);
     await this.deliverAll(s.id, null, plan);
@@ -72,7 +77,7 @@ export class Notifier {
 
   async telegramLinked(stationId: number): Promise<void> {
     await this.safe(async () => {
-      const [s] = await this.db.select().from(stations).where(eq(stations.id, stationId));
+      const s = await this.loadStation(stationId);
       if (!s?.telegramChatId) return 0;
       return this.deliverAll(s.id, null, [
         {
@@ -81,9 +86,18 @@ export class Notifier {
           channel: 'telegram',
           recipient: s.telegramChatId,
           recipientRaw: s.telegramChatId,
-          text: `✅ PartScope підключено для «${s.name}».\nСюди приходитимуть нові онлайн-записи — їх можна підтвердити чи скасувати кнопками під повідомленням.\nВідключити: /stop`,
+          text: `✅ PartScope підключено для «${s.name}».\nСюди приходитимуть ${telegramPurpose(s)}.\nВідключити: /stop`,
         },
       ]);
+    });
+  }
+
+  /** Позиції складу щойно опустилися нижче мінімуму → постачальнику */
+  async stockLow(stationId: number, items: LowStockItem[]): Promise<number> {
+    return this.safe(async () => {
+      const s = await this.loadStation(stationId);
+      if (!s) return 0;
+      return this.deliverAll(s.id, null, planLowStock(s, items, this.publicUrl));
     });
   }
 
@@ -116,7 +130,9 @@ export class Notifier {
       provider: channel.provider,
     } as const;
     if (!m.recipient) {
-      await this.db.insert(notifications).values({ ...base, status: 'failed', error: 'Некоректний номер телефону (потрібен український, напр. +380 67 123 45 67)' });
+      await this.db
+        .insert(notifications)
+        .values({ ...base, status: 'failed', error: 'Некоректний номер телефону (потрібен український, напр. +380 67 123 45 67)' });
       return false;
     }
     try {
@@ -131,6 +147,10 @@ export class Notifier {
 }
 
 export type BookingStatus = Booking['status'];
+/** Що кабінет може змінити в записі */
+export type BookingPatch = Partial<
+  Pick<Booking, 'status' | 'carId' | 'clientId' | 'comment' | 'kind' | 'problem' | 'mileageKm' | 'modificationId' | 'vin' | 'partsStatus'>
+>;
 
 /**
  * Зміна статусу запису з кабінету чи з кнопки в Telegram. Повертає оновлений запис або null.
@@ -141,9 +161,12 @@ export async function setBookingStatus(
   notifier: Notifier | null,
   stationId: number,
   bookingId: number,
-  patch: { status?: BookingStatus; carId?: number | null; comment?: string | null },
+  patch: BookingPatch,
 ): Promise<Booking | null> {
-  const [before] = await db.select({ status: bookings.status }).from(bookings).where(and(eq(bookings.id, bookingId), eq(bookings.stationId, stationId)));
+  const [before] = await db
+    .select({ status: bookings.status })
+    .from(bookings)
+    .where(and(eq(bookings.id, bookingId), eq(bookings.stationId, stationId)));
   if (!before) return null;
   const [b] = await db
     .update(bookings)

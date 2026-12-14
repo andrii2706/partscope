@@ -1,6 +1,7 @@
 import type { CatalogEntry, PartClassifier } from '../llm/claude.js';
 import { foldText, normalizeNumber } from './normalize.js';
 import { extractNumbers, extractPosition, type Axle, type Side } from './parseQuery.js';
+import { problemClauses, withoutSymptoms } from './problemText.js';
 import { ATTRS, type VariantAttr } from '../variants/definitions.js';
 import { chipLabel, describeVariants, extractVariants, stripVariants, valueLabel, variantsOf, type Attrs } from '../variants/extract.js';
 import type { AttrCondition, FitInfo, SearchRepository } from './repository.js';
@@ -26,6 +27,22 @@ const AXLE_LABEL: Record<Axle, string> = { front: 'Передня вісь', rea
 
 /** Скільки моделей марки показати в уточненні (решта — у виборі авто) */
 const MAX_MODEL_OPTIONS = 16;
+/** Довше за це опис несправності не розбираємо */
+const PROBLEM_TEXT_LIMIT = 1000;
+
+/** Деталь, яку, ймовірно, згадано в описі несправності */
+export interface ProblemMatch extends Candidate {
+  partTypeName: string;
+  /** Лише для деталей зі стороною / віссю */
+  side: Side | null;
+  axle: Axle | null;
+}
+
+/** Одна несправність опису («граната ліва стукає») і кандидати, від найвпевненішого */
+export interface ProblemClause {
+  text: string;
+  matches: ProblemMatch[];
+}
 
 function modelLabel(makeName: string | null, m: ModelRecord): string {
   const years = `${m.yearFrom}–${m.yearTo ?? 'н.ч.'}`;
@@ -127,6 +144,31 @@ export class SearchService {
       axle: t?.hasAxle ? (pos.axle ?? null) : null,
       attrs: t ? extractVariants(this.withoutVehicle(name), t.slug, t.hasAxle ? null : (pos.axle ?? null)) : {},
     };
+  }
+
+  /**
+   * Опис несправності («граната ліва стукає, скрипить ремінь») — які деталі, ймовірно, згадано.
+   * Лише словник у пам'яті: без бази, без Claude і без запису в журнал пошуку, тож нічого не коштує.
+   */
+  async recognizeProblem(problem: string): Promise<ProblemClause[]> {
+    await this.ensureLoaded();
+    return problemClauses(problem.slice(0, PROBLEM_TEXT_LIMIT)).map((clause) => ({ text: clause, matches: this.problemMatches(clause) }));
+  }
+
+  private problemMatches(clause: string): ProblemMatch[] {
+    const { rest } = extractNumbers(clause);
+    let tokens = foldText(rest).split(' ').filter(Boolean);
+    const hint = this.vehicles.detect(tokens);
+    tokens = withoutSymptoms(tokens.filter((t, i) => !hint.consumed.has(i) && !this.brands.has(t)));
+    const pos = extractPosition(tokens);
+    // Ціла фраза зі словами позиції має пріоритет, як у пошуку: «задня фара» — ліхтар
+    const full = tokens.length > pos.tokens.length ? this.synonyms.match(tokens) : [];
+    const candidates = full[0]?.score === 1 ? full : pos.tokens.length ? this.synonyms.match(pos.tokens) : [];
+    return candidates.flatMap((c) => {
+      const type = this.partTypes.get(c.partTypeId);
+      if (!type) return [];
+      return [{ ...c, partTypeName: type.name, side: type.hasSide ? (pos.side ?? null) : null, axle: type.hasAxle ? (pos.axle ?? null) : null }];
+    });
   }
 
   /** Параметри варіанта з назви для вже відомого типу (рядки прайсу для наявних деталей) */

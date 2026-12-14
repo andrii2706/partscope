@@ -4,9 +4,11 @@ import { api, ApiError } from '../../api';
 import { CarIcon, EditIcon, PhoneIcon, PlusIcon, SearchIcon, TrashIcon } from '../../components/icons';
 import { ModificationSelect } from '../../components/ModificationSelect';
 import { Badge, Button, Card, EmptyState, ErrorNote, Field, IconButton, Input, Modal, Spinner, Textarea } from '../../components/ui';
+import { formatPhone } from '../../lib/clients';
 import { useToast } from '../../lib/toast';
 import { useVehicle } from '../../lib/vehicle';
 import type { BookingStatus, CarDetail, CarInput, CarListItem } from '../../types';
+import { ClientPicker, type PickedClient } from './clients/ClientPicker';
 
 const STATUS_LABEL: Record<BookingStatus, string> = {
   new: 'новий',
@@ -23,6 +25,15 @@ const dt = (iso: string) =>
     timeZone: 'Europe/Kyiv',
   });
 
+function pickedOwner(car: CarDetail | null | undefined): PickedClient | null {
+  return car?.clientId ? { id: car.clientId, name: car.ownerName ?? 'Клієнт', phone: car.ownerPhone } : null;
+}
+
+function manualOwnerOf(car: CarDetail | null | undefined): { name: string; phone: string } | null {
+  if (!car?.ownerName && !car?.ownerPhone) return null;
+  return { name: car.ownerName ?? '', phone: car.ownerPhone ?? '' };
+}
+
 function CarForm({ initial, onSaved, onCancel }: { initial?: CarDetail | null; onSaved: () => void; onCancel: () => void }) {
   const [f, setF] = useState<CarInput>({
     title: initial?.title ?? '',
@@ -31,10 +42,11 @@ function CarForm({ initial, onSaved, onCancel }: { initial?: CarDetail | null; o
     modificationId: initial?.modificationId ?? null,
     year: initial?.year ?? null,
     mileageKm: initial?.mileageKm ?? null,
-    ownerName: initial?.ownerName ?? '',
-    ownerPhone: initial?.ownerPhone ?? '',
     notes: initial?.notes ?? '',
   });
+  const [client, setClient] = useState<PickedClient | null>(() => pickedOwner(initial));
+  // Власник, записаний вручну до появи бази клієнтів, — поки не оберуть клієнта
+  const [manualOwner, setManualOwner] = useState(() => (initial?.clientId ? null : manualOwnerOf(initial)));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const set = (k: keyof CarInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF((p) => ({ ...p, [k]: e.target.value }));
@@ -48,6 +60,9 @@ function CarForm({ initial, onSaved, onCancel }: { initial?: CarDetail | null; o
       ...f,
       year: num(f.year),
       mileageKm: num(f.mileageKm),
+      clientId: client?.id ?? null,
+      ownerName: client?.name ?? manualOwner?.name ?? null,
+      ownerPhone: client?.phone ?? manualOwner?.phone ?? null,
     };
     try {
       if (initial) await api.station.updateCar(initial.id, body);
@@ -88,13 +103,23 @@ function CarForm({ initial, onSaved, onCancel }: { initial?: CarDetail | null; o
           <Input type="number" value={f.year ?? ''} onChange={set('year')} min={1950} max={2100} />
         </Field>
       </div>
+      <div className="space-y-1.5">
+        <span className="text-sm font-medium">Клієнт</span>
+        {manualOwner && !client && (
+          <p className="text-xs text-muted">
+            Записано вручну: {[manualOwner.name, manualOwner.phone].filter(Boolean).join(', ')}. Оберіть клієнта з бази або створіть нового.
+          </p>
+        )}
+        <ClientPicker
+          value={client}
+          suggestion={manualOwner ?? undefined}
+          onChange={(next) => {
+            setClient(next);
+            if (next) setManualOwner(null);
+          }}
+        />
+      </div>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Власник">
-          <Input value={f.ownerName ?? ''} onChange={set('ownerName')} />
-        </Field>
-        <Field label="Телефон">
-          <Input value={f.ownerPhone ?? ''} onChange={set('ownerPhone')} inputMode="tel" />
-        </Field>
         <Field label="Пробіг, км">
           <Input type="number" value={f.mileageKm ?? ''} onChange={set('mileageKm')} min={0} />
         </Field>
@@ -152,7 +177,7 @@ function CarDrawer({
               ['VIN', car.vin || '—'],
               ['Рік / пробіг', [car.year, car.mileageKm ? `${car.mileageKm.toLocaleString('uk-UA')} км` : null].filter(Boolean).join(' · ') || '—'],
               ['Власник', car.ownerName || '—'],
-              ['Телефон', car.ownerPhone || '—'],
+              ['Телефон', formatPhone(car.ownerPhone) || '—'],
             ].map(([k, v]) => (
               <div key={k} className="rounded-xl bg-white p-3 ring-1 ring-line">
                 <div className="text-xs text-muted">{k}</div>
@@ -289,7 +314,7 @@ export default function CarsPage() {
                   {c.ownerPhone && (
                     <span className="inline-flex items-center gap-1">
                       <PhoneIcon className="size-3.5" />
-                      {c.ownerPhone}
+                      {formatPhone(c.ownerPhone)}
                     </span>
                   )}
                 </div>

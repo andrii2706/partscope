@@ -9,7 +9,10 @@ import { normalizeUaPhone } from '../notify/format.js';
 import type { Notifier } from '../notify/notifier.js';
 import { HttpError, parse } from './util.js';
 
-/** /api/station/notify — налаштування сповіщень СТО і журнал */
+/**
+ * /api/station/notify — налаштування сповіщень і журнал.
+ * СТО отримує нові онлайн-записи, постачальник — «товар закінчується»; Telegram підключають однаково.
+ */
 export function notifyRoutes(db: Db, notifier: Notifier): Router {
   const r = Router();
   r.use(requireAuth);
@@ -17,7 +20,7 @@ export function notifyRoutes(db: Db, notifier: Notifier): Router {
 
   async function station(id: number) {
     const [s] = await db.select().from(stations).where(eq(stations.id, id));
-    if (!s) throw new HttpError(404, 'СТО не знайдено');
+    if (!s) throw new HttpError(404, 'Кабінет не знайдено');
     return s;
   }
 
@@ -54,13 +57,15 @@ export function notifyRoutes(db: Db, notifier: Notifier): Router {
           .transform((v) => v || null)
           .refine((v) => v === null || normalizeUaPhone(v) !== null, 'вкажіть український номер, напр. +380 67 123 45 67'),
         clientSms: z.boolean(),
+        lowStockTelegram: z.boolean().optional(),
       }),
       req.body,
     );
     if (body.newBookingSms && !body.smsPhone) throw new HttpError(400, 'Вкажіть телефон для SMS або вимкніть SMS про нові записи');
+    const current = await station(sid(req));
     await db
       .update(stations)
-      .set({ notify: body })
+      .set({ notify: { ...current.notify, ...body } })
       .where(eq(stations.id, sid(req)));
     res.json(await state(sid(req)));
   });

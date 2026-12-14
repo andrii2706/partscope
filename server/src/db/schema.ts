@@ -205,14 +205,22 @@ export interface NotifySettings {
   smsPhone: string | null;
   /** SMS клієнту, коли запис підтверджено або скасовано */
   clientSms: boolean;
+  /** Товар на складі постачальника закінчується → Telegram-чат. Не задано — увімкнено */
+  lowStockTelegram?: boolean;
 }
 
 export const DEFAULT_NOTIFY: NotifySettings = { newBookingTelegram: true, newBookingSms: false, smsPhone: null, clientSms: false };
 
+/**
+ * Тип бізнес-кабінету: sto — СТО (записи, авто клієнтів, кошториси);
+ * shop — постачальник запчастин (склад, клієнти, замовлення). Значення 'shop' лишилось у базі з часів «магазину».
+ */
+export const STATION_KINDS = ['sto', 'shop'] as const;
+export type StationKind = (typeof STATION_KINDS)[number];
+
 export const stations = pgTable('stations', {
   id: serial('id').primaryKey(),
-  /** sto — СТО (записи, авто клієнтів); shop — магазин автозапчастин */
-  kind: text('kind', { enum: ['sto', 'shop'] }).notNull().default('sto'),
+  kind: text('kind', { enum: STATION_KINDS }).notNull().default('sto'),
   name: text('name').notNull(),
   /** Адреса публічної сторінки запису: /s/<slug> */
   slug: text('slug').notNull().unique(),
@@ -242,7 +250,7 @@ export const stations = pgTable('stations', {
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
-  /** null — приватна особа (особистий кабінет), інакше співробітник СТО/магазину */
+  /** null — приватна особа (особистий кабінет), інакше співробітник СТО/постачальника */
   stationId: integer('station_id').references(() => stations.id, { onDelete: 'cascade' }),
   email: text('email').notNull().unique(),
   name: text('name').notNull(),
@@ -301,6 +309,10 @@ export interface FeedMapping {
   itemsPath?: string;
 }
 
+export const SUPPLIER_CONNECTORS = ['demo', 'feed', 'link', 'api', 'stock'] as const;
+/** Власний склад постачальника в PartScope: ціни й залишки з розділу «Склад» */
+export const WAREHOUSE_CONNECTOR = 'stock' satisfies (typeof SUPPLIER_CONNECTORS)[number];
+
 export const suppliers = pgTable(
   'suppliers',
   {
@@ -315,9 +327,10 @@ export const suppliers = pgTable(
     description: text('description'),
     /**
      * demo — дані з seed; feed — прайс/API постачальника за URL;
-     * link — лише посилання «Знайти в магазині» (цін у PartScope немає, напр. Exist.ua, DOK.ua без договору)
+     * link — лише посилання «Знайти в магазині» (цін у PartScope немає, напр. Exist.ua, DOK.ua без договору);
+     * stock — склад постачальника PartScope (див. WAREHOUSE_CONNECTOR)
      */
-    connector: text('connector', { enum: ['demo', 'feed', 'link', 'api'] }).notNull().default('feed'),
+    connector: text('connector', { enum: SUPPLIER_CONNECTORS }).notNull().default('feed'),
     /** Налаштування API постачальника (запит ціни за номером), див. src/suppliers/api */
     apiConfig: jsonb('api_config').$type<SupplierApiConfig>(),
     feedUrl: text('feed_url'),
@@ -335,7 +348,11 @@ export const suppliers = pgTable(
     isDemo: boolean('is_demo').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('suppliers_station_idx').on(t.stationId)],
+  (t) => [
+    index('suppliers_station_idx').on(t.stationId),
+    // Склад у кожного постачальника один
+    uniqueIndex('suppliers_station_warehouse_uq').on(t.stationId).where(sql`${t.connector} = 'stock'`),
+  ],
 );
 
 /** Які постачальники з каталогу платформи увімкнені в конкретного СТО */
@@ -375,6 +392,46 @@ export const offers = pgTable(
   ],
 );
 
+// ===================== Клієнти кабінету =====================
+
+/**
+ * Хто клієнт: у постачальника — СТО, приватна особа чи магазин (перепродаж);
+ * у СТО — завжди власник авто (private). Бази клієнтів СТО й постачальника окремі.
+ */
+export const CLIENT_KINDS = ['sto', 'private', 'shop'] as const;
+export type ClientKind = (typeof CLIENT_KINDS)[number];
+
+export const clients = pgTable(
+  'clients',
+  {
+    id: serial('id').primaryKey(),
+    stationId: integer('station_id')
+      .notNull()
+      .references(() => stations.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: CLIENT_KINDS }).notNull().default('private'),
+    name: text('name').notNull(),
+    /** Нормалізований телефон: +380XXXXXXXXX (див. lib/phone.ts) */
+    phone: text('phone'),
+    email: text('email'),
+    city: text('city'),
+    notes: text('notes'),
+    tags: text('tags').array().notNull().default(sql`'{}'::text[]`),
+    /** Персональна знижка, % */
+    discountPct: numeric('discount_pct', { precision: 5, scale: 2, mode: 'number' }).notNull().default(0),
+    /** Кабінет PartScope цього клієнта — лише якщо користувач сам прив'язав */
+    linkedStationId: integer('linked_station_id').references(() => stations.id, { onDelete: 'set null' }),
+    /** Клієнт погодився отримувати SMS */
+    smsConsent: boolean('sms_consent').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('clients_station_name_idx').on(t.stationId, t.name),
+    // Один телефон — один клієнт у межах кабінету
+    uniqueIndex('clients_station_phone_uq').on(t.stationId, t.phone).where(sql`${t.phone} is not null`),
+  ],
+);
+
 // ===================== Кабінет СТО: авто й записи =====================
 
 export const cars = pgTable(
@@ -391,13 +448,45 @@ export const cars = pgTable(
     title: text('title').notNull(),
     year: integer('year'),
     mileageKm: integer('mileage_km'),
+    /** Копія імені й телефону клієнта (або як записали вручну до появи бази клієнтів) */
     ownerName: text('owner_name'),
     ownerPhone: text('owner_phone'),
+    clientId: integer('client_id').references(() => clients.id, { onDelete: 'set null' }),
     notes: text('notes'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('cars_station_idx').on(t.stationId)],
+  (t) => [index('cars_station_idx').on(t.stationId), index('cars_client_idx').on(t.clientId)],
 );
+
+/** «Мої авто» в особистому кабінеті: просто список, без CRM */
+export const userCars = pgTable(
+  'user_cars',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    modificationId: integer('modification_id').references(() => vehicleModifications.id, { onDelete: 'set null' }),
+    /** Як користувач назвав авто; порожньо — назва модифікації з каталогу */
+    title: text('title'),
+    vin: text('vin'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('user_cars_user_idx').on(t.userId)],
+);
+
+/** maintenance — планове ТО; repair — поломка (клієнт описує, що турбує) */
+export const BOOKING_KINDS = ['maintenance', 'repair'] as const;
+export type BookingKind = (typeof BOOKING_KINDS)[number];
+/** Деталі до запису: треба замовити → замовлено → уже на СТО */
+export const PARTS_STATUSES = ['to_order', 'ordered', 'at_station'] as const;
+export type PartsStatus = (typeof PARTS_STATUSES)[number];
+/** Підбір деталей до запису: є підказки / опис неоднозначний / нема з чого підбирати (авто не з каталогу) */
+export const SUGGESTION_STATES = ['suggested', 'ambiguous', 'empty'] as const;
+export type SuggestionState = (typeof SUGGESTION_STATES)[number];
+/** kit — комплект ТО; folk — розпізнано з опису поломки; manual — додав майстер */
+export const SUGGESTION_SOURCES = ['kit', 'folk', 'manual'] as const;
+export type SuggestionSource = (typeof SUGGESTION_SOURCES)[number];
 
 export const bookings = pgTable(
   'bookings',
@@ -416,8 +505,223 @@ export const bookings = pgTable(
     status: text('status', { enum: ['new', 'confirmed', 'done', 'cancelled'] }).notNull().default('new'),
     source: text('source', { enum: ['online', 'manual'] }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    kind: text('kind', { enum: BOOKING_KINDS }).notNull().default('maintenance'),
+    /** Що турбує клієнта (обов'язково для поломки) */
+    problem: text('problem'),
+    mileageKm: integer('mileage_km'),
+    /** Авто з каталогу (з вибору марки/моделі чи VIN) — для підбору деталей */
+    modificationId: integer('modification_id').references(() => vehicleModifications.id, { onDelete: 'set null' }),
+    vin: text('vin'),
+    partsStatus: text('parts_status', { enum: PARTS_STATUSES }),
+    suggestionState: text('suggestion_state', { enum: SUGGESTION_STATES }),
+    clientId: integer('client_id').references(() => clients.id, { onDelete: 'set null' }),
   },
-  (t) => [index('bookings_station_start_idx').on(t.stationId, t.startAt)],
+  (t) => [index('bookings_station_start_idx').on(t.stationId, t.startAt), index('bookings_client_idx').on(t.clientId)],
+);
+
+/** Деталі, які, ймовірно, знадобляться для запису: рахуються на сервері при створенні/зміні запису */
+export const bookingPartSuggestions = pgTable(
+  'booking_part_suggestions',
+  {
+    id: serial('id').primaryKey(),
+    bookingId: integer('booking_id')
+      .notNull()
+      .references(() => bookings.id, { onDelete: 'cascade' }),
+    source: text('source', { enum: SUGGESTION_SOURCES }).notNull(),
+    /** null — позиція комплекту ТО без типу в каталозі (олива) */
+    partTypeId: integer('part_type_id').references(() => partTypes.id, { onDelete: 'set null' }),
+    /** Конкретна деталь, якщо підібрано */
+    articleId: integer('article_id').references(() => articles.id, { onDelete: 'set null' }),
+    label: text('label').notNull(),
+    side: text('side', { enum: ['left', 'right'] }),
+    axle: text('axle', { enum: ['front', 'rear'] }),
+    qty: numeric('qty', { precision: 10, scale: 2, mode: 'number' }).notNull().default(1),
+    /** Наскільки впевнено розпізнано (0–1); комплект ТО і ручні — 1 */
+    confidence: numeric('confidence', { precision: 4, scale: 3, mode: 'number' }).notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('booking_part_suggestions_booking_idx').on(t.bookingId)],
+);
+
+// ===================== Кошториси СТО =====================
+
+/** draft — чернетка; agreed — погоджено з клієнтом; ordering — замовляємо деталі; in_progress — у роботі */
+export const ESTIMATE_STAGES = ['draft', 'agreed', 'ordering', 'in_progress', 'done', 'cancelled'] as const;
+export type EstimateStage = (typeof ESTIMATE_STAGES)[number];
+export const ESTIMATE_LINE_KINDS = ['part', 'labour'] as const;
+
+export const estimates = pgTable(
+  'estimates',
+  {
+    id: serial('id').primaryKey(),
+    stationId: integer('station_id')
+      .notNull()
+      .references(() => stations.id, { onDelete: 'cascade' }),
+    carId: integer('car_id').references(() => cars.id, { onDelete: 'set null' }),
+    clientId: integer('client_id').references(() => clients.id, { onDelete: 'set null' }),
+    bookingId: integer('booking_id').references(() => bookings.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    stage: text('stage', { enum: ESTIMATE_STAGES }).notNull().default('draft'),
+    /** Націнка на деталі для клієнта, % */
+    markupPct: numeric('markup_pct', { precision: 5, scale: 2, mode: 'number' }).notNull().default(0),
+    /** Адреса кошторису для клієнта: /e/<token>, лише перегляд */
+    publicToken: text('public_token').notNull().unique(),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('estimates_station_updated_idx').on(t.stationId, t.updatedAt),
+    index('estimates_client_idx').on(t.clientId),
+    index('estimates_car_idx').on(t.carId),
+  ],
+);
+
+export const estimateLines = pgTable(
+  'estimate_lines',
+  {
+    id: serial('id').primaryKey(),
+    estimateId: integer('estimate_id')
+      .notNull()
+      .references(() => estimates.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: ESTIMATE_LINE_KINDS }).notNull(),
+    articleId: integer('article_id').references(() => articles.id, { onDelete: 'set null' }),
+    /** У кого купуємо деталь (для «Замовити в постачальників») */
+    supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    /** Кількість деталей або нормогодин роботи */
+    qty: numeric('qty', { precision: 10, scale: 2, mode: 'number' }).notNull().default(1),
+    /** Деталь — закупівельна ціна (націнка додається до неї); робота — ціна для клієнта */
+    unitPriceUah: numeric('unit_price_uah', { precision: 10, scale: 2, mode: 'number' }).notNull(),
+    position: integer('position').notNull().default(0),
+  },
+  (t) => [index('estimate_lines_estimate_idx').on(t.estimateId, t.position)],
+);
+
+// ===================== Склад постачальника =====================
+
+export const STOCK_MOVEMENT_KINDS = ['receipt', 'sale', 'return', 'writeoff', 'count'] as const;
+export const BARCODE_SYMBOLOGIES = ['ean13', 'ean8', 'upca', 'code128', 'qr', 'other'] as const;
+
+/** Позиція складу постачальника: деталь каталогу, залишок і ціна продажу */
+export const stockItems = pgTable(
+  'stock_items',
+  {
+    id: serial('id').primaryKey(),
+    stationId: integer('station_id')
+      .notNull()
+      .references(() => stations.id, { onDelete: 'cascade' }),
+    articleId: integer('article_id')
+      .notNull()
+      .references(() => articles.id, { onDelete: 'cascade' }),
+    qtyOnHand: integer('qty_on_hand').notNull().default(0),
+    /** Зарезервовано під підтверджені замовлення */
+    qtyReserved: integer('qty_reserved').notNull().default(0),
+    costUah: numeric('cost_uah', { precision: 10, scale: 2, mode: 'number' }),
+    priceUah: numeric('price_uah', { precision: 10, scale: 2, mode: 'number' }).notNull(),
+    /** Доступно (залишок − резерв) менше цього — «Закінчується» */
+    minQty: integer('min_qty').notNull().default(0),
+    /** Де лежить: стелаж, комірка */
+    location: text('location'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('stock_items_station_article_uq').on(t.stationId, t.articleId), index('stock_items_article_idx').on(t.articleId)],
+);
+
+/** Штрихкоди позиції; код унікальний у межах складу постачальника */
+export const stockBarcodes = pgTable(
+  'stock_barcodes',
+  {
+    id: serial('id').primaryKey(),
+    stationId: integer('station_id')
+      .notNull()
+      .references(() => stations.id, { onDelete: 'cascade' }),
+    stockItemId: integer('stock_item_id')
+      .notNull()
+      .references(() => stockItems.id, { onDelete: 'cascade' }),
+    code: text('code').notNull(),
+    symbology: text('symbology', { enum: BARCODE_SYMBOLOGIES }).notNull().default('other'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('stock_barcodes_station_code_uq').on(t.stationId, t.code), index('stock_barcodes_item_idx').on(t.stockItemId)],
+);
+
+/** Журнал руху товару. Залишок позиції змінюється в тій самій транзакції, що й запис сюди */
+export const stockMovements = pgTable(
+  'stock_movements',
+  {
+    id: serial('id').primaryKey(),
+    stockItemId: integer('stock_item_id')
+      .notNull()
+      .references(() => stockItems.id, { onDelete: 'cascade' }),
+    /** receipt — надходження, sale — продаж, return — повернення, writeoff — списання, count — інвентаризація */
+    kind: text('kind', { enum: STOCK_MOVEMENT_KINDS }).notNull(),
+    /** Зміна залишку зі знаком; для інвентаризації — різниця між фактом і обліком */
+    qty: integer('qty').notNull(),
+    /** Залишок після руху */
+    qtyAfter: integer('qty_after').notNull(),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** Замовлення, за яким видано товар (розділ «Замовлення») */
+    orderId: integer('order_id').references(() => supplierOrders.id, { onDelete: 'set null' }),
+    comment: text('comment'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('stock_movements_item_created_idx').on(t.stockItemId, t.createdAt)],
+);
+
+// ===================== Замовлення постачальнику =====================
+
+/** new — нове; confirmed — підтверджено (товар зарезервовано); picked — зібрано; handed_over — видано; cancelled — скасовано */
+export const SUPPLIER_ORDER_STATUSES = ['new', 'confirmed', 'picked', 'handed_over', 'cancelled'] as const;
+export type SupplierOrderStatus = (typeof SUPPLIER_ORDER_STATUSES)[number];
+
+/** Замовлення покупця постачальнику: від СТО з кошторису в PartScope або вручну (прийшов, подзвонив) */
+export const supplierOrders = pgTable(
+  'supplier_orders',
+  {
+    id: serial('id').primaryKey(),
+    supplierStationId: integer('supplier_station_id')
+      .notNull()
+      .references(() => stations.id, { onDelete: 'cascade' }),
+    /** Покупець у базі клієнтів постачальника */
+    clientId: integer('client_id').references(() => clients.id, { onDelete: 'set null' }),
+    /** Кабінет СТО, що замовив з кошторису */
+    buyerStationId: integer('buyer_station_id').references(() => stations.id, { onDelete: 'set null' }),
+    estimateId: integer('estimate_id').references(() => estimates.id, { onDelete: 'set null' }),
+    bookingId: integer('booking_id').references(() => bookings.id, { onDelete: 'set null' }),
+    status: text('status', { enum: SUPPLIER_ORDER_STATUSES }).notNull().default('new'),
+    comment: text('comment'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('supplier_orders_station_created_idx').on(t.supplierStationId, t.createdAt),
+    index('supplier_orders_client_idx').on(t.clientId),
+    index('supplier_orders_estimate_idx').on(t.estimateId),
+    index('supplier_orders_booking_idx').on(t.bookingId),
+  ],
+);
+
+export const supplierOrderLines = pgTable(
+  'supplier_order_lines',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => supplierOrders.id, { onDelete: 'cascade' }),
+    /** Позиція складу постачальника; null — товару немає на складі (видалили чи не було) */
+    stockItemId: integer('stock_item_id').references(() => stockItems.id, { onDelete: 'set null' }),
+    /** Деталь каталогу; бренд, номер і назва збережені в рядку, щоб історія не зникала разом із деталлю */
+    articleId: integer('article_id').references(() => articles.id, { onDelete: 'set null' }),
+    brand: text('brand'),
+    number: text('number'),
+    name: text('name').notNull(),
+    qty: integer('qty').notNull(),
+    /** Ціна для цього покупця (зі знижкою клієнта) */
+    priceUah: numeric('price_uah', { precision: 10, scale: 2, mode: 'number' }).notNull(),
+  },
+  (t) => [index('supplier_order_lines_order_idx').on(t.orderId), index('supplier_order_lines_stock_item_idx').on(t.stockItemId)],
 );
 
 // ===================== Схеми виробника =====================
@@ -497,7 +801,7 @@ export const notifications = pgTable(
       .notNull()
       .references(() => stations.id, { onDelete: 'cascade' }),
     bookingId: integer('booking_id').references(() => bookings.id, { onDelete: 'set null' }),
-    event: text('event', { enum: ['booking_new', 'booking_confirmed', 'booking_cancelled', 'test', 'telegram_linked'] }).notNull(),
+    event: text('event', { enum: ['booking_new', 'booking_confirmed', 'booking_cancelled', 'test', 'telegram_linked', 'stock_low'] }).notNull(),
     /** Кому: сервісу СТО чи клієнту */
     audience: text('audience', { enum: ['station', 'client'] }).notNull(),
     channel: text('channel', { enum: ['telegram', 'sms'] }).notNull(),

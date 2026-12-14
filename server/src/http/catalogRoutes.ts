@@ -16,7 +16,8 @@ import {
   vehicleModifications,
 } from '../db/schema.js';
 import { buildSearchUrl, STORE_PRESETS, storeHost } from '../suppliers/stores.js';
-import { visibleSupplierIds } from '../suppliers/scope.js';
+import { offerOrigin, visibleSupplierIds } from '../suppliers/scope.js';
+import { stockOfArticle } from '../stock/stockQueries.js';
 import { matchVin } from '../vin/vinService.js';
 import type { TecDocService } from '../tecdoc/enrich.js';
 import type { SupplierApiService } from '../suppliers/api/service.js';
@@ -191,6 +192,8 @@ export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDo
               supplierId: offers.supplierId,
               supplier: suppliers.name,
               supplierKind: suppliers.kind,
+              supplierConnector: suppliers.connector,
+              supplierStationId: suppliers.stationId,
               priceUah: offers.priceUah,
               quantity: offers.quantity,
               deliveryDays: offers.deliveryDays,
@@ -236,7 +239,14 @@ export function catalogRoutes(db: Db, opts: { vinRemote: boolean; tecdoc?: TecDo
 
     // Параметри варіанта (шліци, ремонтний розмір…) — ті самі, що й в асистенті пошуку
     const variants = describeVariants(article.partTypeSlug, article.attrs);
-    res.json({ ...article, variants, analogs, fitments: fits, offers: articleOffers, storeLinks, tecdoc: tecdocInfo });
+    const viewer = req.auth?.stationId ?? null;
+    const offersWithOrigin = articleOffers.map(({ supplierConnector, supplierStationId, ...o }) => ({
+      ...o,
+      origin: offerOrigin({ kind: o.supplierKind, connector: supplierConnector, stationId: supplierStationId }, viewer),
+    }));
+    // Постачальнику — скільки цієї деталі в нього на складі
+    const myStock = req.auth?.stationKind === 'shop' && viewer ? await stockOfArticle(db, viewer, id) : null;
+    res.json({ ...article, variants, analogs, fitments: fits, offers: offersWithOrigin, myStock, storeLinks, tecdoc: tecdocInfo });
   });
 
   /** Підтягнути з TecDoc аналоги й застосовність (кешується; без ключа — 404) */

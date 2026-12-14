@@ -4,8 +4,9 @@ import { z } from 'zod';
 import { createSession, destroySession } from '../auth/session.js';
 import { DEFAULT_WORK_HOURS } from '../booking/slots.js';
 import type { Db } from '../db/client.js';
-import { stations, users } from '../db/schema.js';
+import { STATION_KINDS, stations, users } from '../db/schema.js';
 import { hashPassword, verifyPassword } from '../lib/crypto.js';
+import { daysFromNow } from '../lib/time.js';
 import { guestIdOf } from '../billing/actor.js';
 import { getPricing } from '../billing/pricing.js';
 import { adoptGuestWallet } from '../billing/quota.js';
@@ -85,8 +86,8 @@ export function authRoutes(db: Db): Router {
       z.discriminatedUnion('accountType', [
         z.object({ accountType: z.literal('personal'), ...person }),
         z.object({
-          // sto — СТО; shop — магазин автозапчастин. Без accountType — СТО (як раніше)
-          accountType: z.enum(['sto', 'shop']),
+          // sto — СТО; shop — постачальник запчастин. Без accountType — СТО (як раніше)
+          accountType: z.enum(STATION_KINDS),
           stationName: z.string().trim().min(2, 'вкажіть назву').max(120),
           city: z.string().trim().max(80).optional(),
           phone: z.string().trim().max(40).optional(),
@@ -127,9 +128,9 @@ export function authRoutes(db: Db): Router {
           city: body.city,
           phone: body.phone,
           workHours: DEFAULT_WORK_HOURS,
-          // Магазину онлайн-запис на ремонт не потрібен
+          // Постачальнику онлайн-запис на ремонт не потрібен
           onlineBooking: body.accountType === 'sto',
-          trialUntil: new Date(Date.now() + pricing.trialDays * 86400_000),
+          trialUntil: daysFromNow(pricing.trialDays),
         })
         .returning();
       const [u] = await tx

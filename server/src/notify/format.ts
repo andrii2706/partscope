@@ -1,10 +1,13 @@
 /**
  * Тексти сповіщень і план «кому що надіслати». Чисті функції — легко тестувати без бази й мережі.
  */
-import type { NotifySettings } from '../db/schema.js';
+import type { BookingKind, NotifySettings, StationKind } from '../db/schema.js';
+import { normalizeUaPhone } from '../lib/phone.js';
 import { zonedDateInfo } from '../lib/time.js';
 
-export type NotifyEvent = 'booking_new' | 'booking_confirmed' | 'booking_cancelled' | 'test' | 'telegram_linked';
+export { normalizeUaPhone };
+
+export type NotifyEvent = 'booking_new' | 'booking_confirmed' | 'booking_cancelled' | 'test' | 'telegram_linked' | 'stock_low';
 export type ChannelKind = 'telegram' | 'sms';
 export type Audience = 'station' | 'client';
 
@@ -33,6 +36,18 @@ export interface StationLike {
   timezone: string;
   notify: NotifySettings;
   telegramChatId: string | null;
+  /** Не задано — СТО */
+  kind?: StationKind;
+}
+
+const TELEGRAM_PURPOSE: Record<StationKind, string> = {
+  sto: 'нові онлайн-записи — їх можна підтвердити чи скасувати кнопками під повідомленням',
+  shop: 'повідомлення, коли товар закінчується на складі',
+};
+
+/** Що саме бот надсилатиме в чат цього кабінету */
+export function telegramPurpose(s: Pick<StationLike, 'kind'>): string {
+  return TELEGRAM_PURPOSE[s.kind ?? 'sto'];
 }
 
 export interface BookingLike {
@@ -43,18 +58,17 @@ export interface BookingLike {
   comment: string | null;
   startAt: Date;
   source: 'online' | 'manual';
+  kind?: BookingKind;
+  problem?: string | null;
+  mileageKm?: number | null;
 }
 
-/**
- * Український номер у форматі, який приймають SMS-шлюзи: 380XXXXXXXXX.
- * «+38 (067) 123-45-67», «067 123 45 67», «380671234567» → «380671234567». Інше → null.
- */
-export function normalizeUaPhone(input: string | null | undefined): string | null {
-  if (!input) return null;
-  let d = input.replace(/\D/g, '');
-  if (d.length === 10 && d.startsWith('0')) d = `38${d}`;
-  else if (d.length === 11 && d.startsWith('80')) d = `3${d}`;
-  return /^380\d{9}$/.test(d) ? d : null;
+/** «182 000» — групи цифр звичайним пробілом (у Telegram і SMS) */
+const groupDigits = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+
+function bookingKindLine(b: BookingLike): string | null {
+  if (b.kind === 'repair') return b.problem ? `🔧 Поломка: ${b.problem}` : '🔧 Поломка';
+  return b.kind === 'maintenance' ? '🛠 Планове ТО' : null;
 }
 
 const WEEKDAYS = ['', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'нд'];
@@ -86,6 +100,8 @@ export function newBookingTelegramText(s: StationLike, b: BookingLike, publicUrl
     `📅 ${formatWhen(b.startAt, s.timezone)}`,
     `👤 ${b.clientName} · ${b.clientPhone}`,
     b.carText ? `🚗 ${b.carText}` : null,
+    b.mileageKm ? `Пробіг: ${groupDigits(b.mileageKm)} км` : null,
+    bookingKindLine(b),
     b.comment ? `💬 ${b.comment}` : null,
     '',
     `Кабінет: ${cabinetLink(publicUrl, b.startAt, s.timezone)}`,
@@ -155,6 +171,53 @@ export function planStatusChange(s: StationLike, b: BookingLike, status: string)
   ];
 }
 
+export interface LowStockItem {
+  brand: string;
+  number: string;
+  name: string;
+  /** Доступно: залишок мінус резерв */
+  available: number;
+  minQty: number;
+}
+
+/** Скільки позицій перелічувати в одному повідомленні про залишки */
+const LOW_STOCK_LIST_LIMIT = 10;
+
+function lowStockLine(item: LowStockItem): string {
+  const left = item.available > 0 ? `лишилось ${item.available} шт` : 'немає в наявності';
+  return `• ${item.brand} ${item.number} — ${item.name}: ${left} (мінімум ${item.minQty})`;
+}
+
+export function lowStockTelegramText(items: LowStockItem[], publicUrl: string): string {
+  const hidden = items.length - LOW_STOCK_LIST_LIMIT;
+  return [
+    '⚠️ Закінчується на складі',
+    '',
+    ...items.slice(0, LOW_STOCK_LIST_LIMIT).map(lowStockLine),
+    hidden > 0 ? `і ще ${hidden}` : null,
+    '',
+    `Склад: ${publicUrl}/cabinet/stock?state=attention`,
+  ]
+    .filter((l) => l !== null)
+    .join('\n');
+}
+
+/** Позиції щойно опустилися нижче мінімуму → Telegram-чат постачальника (якщо не вимкнено) */
+export function planLowStock(s: StationLike, items: LowStockItem[], publicUrl: string): PlannedMessage[] {
+  const enabled = s.notify.lowStockTelegram ?? true;
+  if (!items.length || !enabled || !s.telegramChatId) return [];
+  return [
+    {
+      event: 'stock_low',
+      audience: 'station',
+      channel: 'telegram',
+      recipient: s.telegramChatId,
+      recipientRaw: s.telegramChatId,
+      text: lowStockTelegramText(items, publicUrl),
+    },
+  ];
+}
+
 /** Тестове повідомлення на всі налаштовані канали СТО */
 export function planTest(s: StationLike & { notify: NotifySettings }): PlannedMessage[] {
   const out: PlannedMessage[] = [];
@@ -165,7 +228,7 @@ export function planTest(s: StationLike & { notify: NotifySettings }): PlannedMe
       channel: 'telegram',
       recipient: s.telegramChatId,
       recipientRaw: s.telegramChatId,
-      text: `✅ Тестове сповіщення PartScope для «${s.name}». Сюди приходитимуть нові онлайн-записи.`,
+      text: `✅ Тестове сповіщення PartScope для «${s.name}». Сюди приходитимуть ${telegramPurpose(s)}.`,
     });
   }
   if (s.notify.smsPhone) {

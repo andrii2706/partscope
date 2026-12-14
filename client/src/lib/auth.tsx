@@ -48,7 +48,7 @@ export function cabinetPath(user: AuthUser): string {
   return user.kind === 'personal' ? '/me' : '/cabinet';
 }
 
-/** «Кабінет СТО», «Кабінет магазину», «Мій кабінет» */
+/** «Кабінет СТО», «Кабінет постачальника», «Мій кабінет» */
 export function cabinetTitle(user: AuthUser): string {
-  return user.kind === 'personal' ? 'Мій кабінет' : user.stationKind === 'shop' ? 'Кабінет магазину' : 'Кабінет СТО';
+  return user.kind === 'personal' ? 'Мій кабінет' : user.stationKind === 'shop' ? 'Кабінет постачальника' : 'Кабінет СТО';
 }
